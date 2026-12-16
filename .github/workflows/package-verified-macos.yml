@@ -1,0 +1,27 @@
+name: Package verified macOS builds
+on:
+  push:
+    branches: [macos-package]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  package:
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 49782328725
+          pattern: qingting-*
+          path: native-artifacts
+      - name: Assemble and verify universal DMG
+        run: bash macos/package.sh native-artifacts build-macos/release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: qingting-macos-release
+          path: build-macos/release/
+          if-no-files-found: error
