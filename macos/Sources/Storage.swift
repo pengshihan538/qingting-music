@@ -277,6 +277,7 @@ struct DeviceTransfer {
                           try warehouse.stored(old.checksum, library) != nil else {
                         throw MusicError("设备原文件或仓库副本已改变，已停止覆盖。")
                     }
+                    try check(write: true)
                     try moveOver(part, destination)
                 } else {
                     try fm.moveItem(at: part, to: destination)
@@ -298,6 +299,7 @@ struct DeviceTransfer {
                   try warehouse.stored(item.checksum, library) != nil else {
                 throw MusicError("设备歌曲或仓库副本已改变，已停止删除。")
             }
+            try check(write: true)
             try fm.removeItem(at: item.file.url)
             verified.removeValue(forKey: item.file.id)
             receipt.removed += 1

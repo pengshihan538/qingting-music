@@ -15,23 +15,46 @@ func rms(_ file: URL, encoder: Encoder) throws -> Double {
     return level
 }
 
+func tone(_ url: URL, frequency: Double) throws {
+    let sampleRate: UInt32 = 44_100
+    let count = Int(sampleRate) * 2
+    let payloadBytes = UInt32(count * 2)
+    var data = Data()
+    func number<T: FixedWidthInteger>(_ value: T) {
+        var littleEndian = value.littleEndian
+        withUnsafeBytes(of: &littleEndian) { data.append(contentsOf: $0) }
+    }
+    data.append(contentsOf: "RIFF".utf8)
+    number(36 + payloadBytes)
+    data.append(contentsOf: "WAVEfmt ".utf8)
+    number(UInt32(16))
+    number(UInt16(1))
+    number(UInt16(1))
+    number(sampleRate)
+    number(sampleRate * 2)
+    number(UInt16(2))
+    number(UInt16(16))
+    data.append(contentsOf: "data".utf8)
+    number(payloadBytes)
+    for sample in 0..<count {
+        number(Int16(4000 * sin(2 * Double.pi * frequency * Double(sample) / Double(sampleRate))))
+    }
+    try data.write(to: url, options: .atomic)
+}
+
 @main
 struct Smoke {
     static func main() throws {
-        guard CommandLine.arguments.count == 2 else { throw MusicError("Pass the codec directory.") }
+        guard CommandLine.arguments.count == 3 else { throw MusicError("Pass the codec directory and test image.") }
         let encoder = Encoder(folder: URL(fileURLWithPath: CommandLine.arguments[1]))
         let directory = fm.temporaryDirectory.appendingPathComponent("qingting-test-\(UUID().uuidString)")
         defer { try? fm.removeItem(at: directory) }
         try fm.createDirectory(at: directory, withIntermediateDirectories: false)
         let first = directory.appendingPathComponent("生成测试音.wav")
         let second = directory.appendingPathComponent("第二段测试音.wav")
-        for (file, hz) in [(first, 440), (second, 660)] {
-            try runTool(encoder.ffmpeg, ["-hide_banner", "-v", "error", "-f", "lavfi", "-i",
-                                        "sine=frequency=\(hz):duration=2", file.path])
-        }
-        let image = directory.appendingPathComponent("cover.jpg")
-        try runTool(encoder.ffmpeg, ["-hide_banner", "-v", "error", "-f", "lavfi", "-i",
-                                    "color=c=teal:s=96x96", "-frames:v", "1", "-update", "1", image.path])
+        try tone(first, frequency: 440)
+        try tone(second, frequency: 660)
+        let image = URL(fileURLWithPath: CommandLine.arguments[2])
         let covered = directory.appendingPathComponent("有封面的测试音.mp3")
         try runTool(encoder.ffmpeg, ["-hide_banner", "-v", "error", "-i", first.path, "-i", image.path,
                                     "-map", "0:a", "-map", "1:v", "-c:a", "libmp3lame", "-c:v", "copy",

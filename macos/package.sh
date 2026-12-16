@@ -63,7 +63,17 @@ mounted="$mount/轻听.app"
 codesign --verify --strict --deep "$mounted"
 "$mounted/Contents/MacOS/QingTing" --version
 codec="$mounted/Contents/Resources/Codec"
-"$codec/ffmpeg" -hide_banner -v error -f lavfi -i "sine=frequency=440:duration=1" \
+python3 - "$scratch/generated-test.wav" <<'PY'
+import math
+import struct
+import sys
+import wave
+
+with wave.open(sys.argv[1], 'wb') as tone:
+    tone.setparams((1, 2, 44100, 0, 'NONE', 'not compressed'))
+    tone.writeframes(b''.join(struct.pack('<h', int(4000 * math.sin(2 * math.pi * 440 * i / 44100))) for i in range(44100)))
+PY
+"$codec/ffmpeg" -hide_banner -v error -i "$scratch/generated-test.wav" \
   -af volume=-24dB -c:a libmp3lame -b:a 320k "$scratch/generated-test.mp3"
 "$codec/ffprobe" -v error -select_streams a:0 -show_entries stream=codec_name,bit_rate "$scratch/generated-test.mp3"
 hdiutil detach "$mount"
