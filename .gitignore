@@ -1,4 +1,6 @@
 /dist/
+/build-macos/
+/native-artifacts/
 .vs/
 *.user
 Thumbs.db

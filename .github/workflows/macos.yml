@@ -1,0 +1,62 @@
+name: macOS universal installer
+on:
+  workflow_dispatch:
+  push:
+    branches: [macos]
+    paths:
+      - 'macos/**'
+      - '.github/workflows/macos.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    name: Build and test (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check architecture
+        run: test "$(uname -m)" = '${{ matrix.arch }}'
+      - uses: actions/cache@v4
+        id: codec
+        with:
+          path: build-macos/codec
+          key: qingting-macos-codec-${{ matrix.arch }}-${{ hashFiles('macos/build-codec.sh') }}
+      - name: Compile FFmpeg and LAME
+        if: steps.codec.outputs.cache-hit != 'true'
+        run: bash macos/build-codec.sh build-macos/codec
+      - name: Build native app and run tests
+        run: bash macos/build-app.sh build-macos/codec build-macos/native
+      - uses: actions/upload-artifact@v4
+        with:
+          name: qingting-${{ matrix.arch }}
+          path: |
+            build-macos/native/QingTing
+            build-macos/codec/
+          if-no-files-found: error
+
+  package:
+    runs-on: macos-15
+    needs: native
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: native-artifacts
+      - name: Assemble and verify universal DMG
+        run: bash macos/package.sh native-artifacts build-macos/release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: qingting-macos-release
+          path: build-macos/release/
+          if-no-files-found: error
