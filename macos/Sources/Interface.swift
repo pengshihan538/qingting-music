@@ -60,6 +60,7 @@ private final class MusicModel: ObservableObject {
         let savedRate = defaults.integer(forKey: "rate")
         rate = [128, 192, 256, 320].contains(savedRate) ? savedRate : 320
         sourceFolder = defaults.string(forKey: "sourceFolder").map { URL(fileURLWithPath: $0, isDirectory: true) }
+        blockedDisks = Set(defaults.stringArray(forKey: "volumesNeedingCheck") ?? [])
     }
 
     var disk: Disk? { disks.first { $0.id == diskID } }
@@ -266,12 +267,13 @@ private final class MusicModel: ObservableObject {
         let exclude = [warehouse.folder, state] + (sourceFolder.map { [$0] } ?? [])
         let previous = diskID.isEmpty ? (settings.string(forKey: "volumeUUID") ?? "") : diskID
         let state = state
+        let blocked = blockedDisks
         perform("正在查找外接设备…", work: { () throws -> ([Disk], Disk?, [DeviceSong]) in
             let available = Disk.available(excluding: exclude)
             let selected = available.first { $0.id == previous }
             if let selected {
                 let transfer = DeviceTransfer(disk: selected, state: state)
-                if !selected.readOnly { try transfer.recover() }
+                if !selected.readOnly && !blocked.contains(selected.id) { try transfer.recover() }
                 if clearVerification { transfer.clearIndex() }
                 return (available, selected, try transfer.list())
             }
@@ -294,8 +296,9 @@ private final class MusicModel: ObservableObject {
         settings.set(disk?.uuid, forKey: "volumeUUID")
         guard let disk else { return }
         let transfer = DeviceTransfer(disk: disk, state: state)
+        let shouldRecover = !diskNeedsCheck && !disk.readOnly
         perform("正在读取设备歌曲…", work: {
-            if !disk.readOnly { try transfer.recover() }
+            if shouldRecover { try transfer.recover() }
             return try transfer.list()
         }) { songs in
             self.deviceSongs = songs
@@ -308,9 +311,11 @@ private final class MusicModel: ObservableObject {
         perform("正在用磁盘工具检查设备…", work: { try disk.verify() }) { _ in
             self.diskNeedsCheck = false
             self.blockedDisks.remove(disk.id)
+            self.settings.set(Array(self.blockedDisks).sorted(), forKey: "volumesNeedingCheck")
             self.status = "设备文件系统检查通过"
         } failed: { error in
             self.blockedDisks.insert(disk.id)
+            self.settings.set(Array(self.blockedDisks).sorted(), forKey: "volumesNeedingCheck")
             self.diskNeedsCheck = true
             self.status = "检查未通过，已暂停写入设备"
             self.alert = .error("请先用 macOS「磁盘工具」检查设备。仍可收回可读取的歌曲。\n\n\(error.localizedDescription)")
@@ -355,9 +360,14 @@ private final class MusicModel: ObservableObject {
                 self.alert = .done(self.status, plan.disk)
             }
         } failed: { error in
-            self.blockedDisks.insert(plan.disk.id)
-            self.diskNeedsCheck = true
-            self.status = "操作中断，重新连接后请先检查设备"
+            if storageIOError(error) {
+                self.blockedDisks.insert(plan.disk.id)
+                self.settings.set(Array(self.blockedDisks).sorted(), forKey: "volumesNeedingCheck")
+                self.diskNeedsCheck = true
+                self.status = "设备读写出错，已暂停后续写入"
+            } else {
+                self.status = "操作中断，请刷新设备和仓库后重新核对"
+            }
             self.alert = .error(error.localizedDescription)
             self.library = (try? current.read()) ?? self.library
         }
@@ -434,6 +444,7 @@ private struct TransferReview: View {
             }
         }.padding(25).frame(width: 480)
     }
+    @ViewBuilder
     private func group(_ title: String, _ names: [String]) -> some View {
         if !names.isEmpty {
             VStack(alignment: .leading, spacing: 4) {

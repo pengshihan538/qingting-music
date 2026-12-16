@@ -44,7 +44,7 @@ cd "ffmpeg-$ffmpeg_version"
 ./configure --prefix="$prefix" --cc=clang \
   --disable-autodetect --disable-doc --disable-debug --disable-network --disable-x86asm \
   --disable-avdevice --disable-ffplay --disable-static --enable-shared --install-name-dir=@rpath \
-  --enable-libmp3lame --extra-cflags="-I$prefix/include" \
+  --enable-libmp3lame --enable-zlib --extra-cflags="-I$prefix/include" \
   --extra-ldflags="-L$prefix/lib -Wl,-rpath,@executable_path" \
   --disable-encoders --enable-encoder=libmp3lame,mjpeg,pcm_s16le,wrapped_avframe,png \
   --disable-muxers --enable-muxer=mp3,wav,null,image2

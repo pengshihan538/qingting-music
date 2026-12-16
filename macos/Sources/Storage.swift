@@ -1,4 +1,15 @@
 import Foundation
+import Darwin
+
+func storageIOError(_ error: Error) -> Bool {
+    let underlying = error as NSError
+    if underlying.domain == NSPOSIXErrorDomain,
+       [EIO, ENXIO, ENODEV, EROFS].contains(Int32(clamping: underlying.code)) { return true }
+    if let cause = underlying.userInfo[NSUnderlyingErrorKey] as? Error {
+        return storageIOError(cause)
+    }
+    return false
+}
 
 struct Disk: Identifiable, Equatable {
     let root: URL
