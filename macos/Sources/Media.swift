@@ -23,8 +23,8 @@ func within(_ item: URL, _ directory: URL) -> Bool {
 }
 
 func regularFile(_ url: URL) -> Bool {
-    guard let info = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]) else { return false }
-    return info.isRegularFile == true && info.isSymbolicLink != true
+    var info = stat()
+    return lstat(url.path, &info) == 0 && (info.st_mode & mode_t(S_IFMT)) == mode_t(S_IFREG)
 }
 
 func digest(_ url: URL) throws -> String {

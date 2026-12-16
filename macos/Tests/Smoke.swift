@@ -93,7 +93,8 @@ struct Smoke {
         let deletion = try tx.plan(.delete, wanted: [], selection: select, warehouse: store, library: library)
         try require(deletion.receive.isEmpty, "An original already received needs another copy")
         let removed = try tx.commit(deletion, warehouse: store, library: &library, gain: 24, rate: 320, keepDeviceLevel: true)
-        try require(removed.removed == 1 && !regularFile(remote), "Delete did not remove the selected file")
+        try require(removed.removed == 1, "Delete did not report the selected file")
+        try require(!fm.fileExists(atPath: remote.path), "Deleted file remains on disk")
 
         try store.recode(original, songs: &library, gain: 30, rate: 320)
         let updated = library.first { $0.id == original.id }!
@@ -106,12 +107,13 @@ struct Smoke {
 
         let unsafe = try tx.plan(.delete, wanted: [], selection: [mediaKey(updated.name)], warehouse: store, library: library)
         try fm.removeItem(at: store.url(updated))
+        var blocked = false
         do {
             _ = try tx.commit(unsafe, warehouse: store, library: &library, gain: 24, rate: 320, keepDeviceLevel: true)
-            throw MusicError("A missing warehouse copy did not stop deletion")
         } catch {
-            try require(regularFile(volume.appendingPathComponent(updated.name)), "Unsafe deletion removed the only copy")
+            blocked = true
         }
+        try require(blocked && regularFile(volume.appendingPathComponent(updated.name)), "Unsafe deletion removed the only copy")
         print("MP3 codec and attenuation tags, embedded artwork, library restore, incremental sync, receive, verified deletion and missing-copy protection passed.")
     }
 }
