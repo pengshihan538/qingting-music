@@ -70,9 +70,7 @@ struct Smoke {
         try require(verified.codec == "mp3" && verified.gain == 24 && verified.rate == 320, "MP3 tags or codec do not match")
         let attenuation = try rms(first, encoder: encoder) - rms(store.url(original), encoder: encoder)
         try require(abs(attenuation - 24) < 0.8, "Measured attenuation was \(attenuation) dB")
-        let coverProbe = try runTool(encoder.ffprobe, ["-v", "error", "-select_streams", "v:disp:attached_pic",
-            "-show_entries", "stream=codec_name", "-of", "default=nw=1", store.url(library[0]).path])
-        try require(String(decoding: coverProbe, as: UTF8.self).contains("mjpeg"), "Embedded artwork lost")
+        try require(try encoder.probe(store.url(library[0])).coverIndex != nil, "Embedded artwork lost")
         let recoveredLibrary = try store.read()
         try require(recoveredLibrary.count == 2 && recoveredLibrary.allSatisfy { $0.gain == 24 }, "Warehouse index restoration failed")
 

@@ -85,6 +85,7 @@ struct MediaInfo {
     let gain: Int?
     let codec: String
     let channels: Int
+    let coverIndex: Int?
 }
 
 struct Encoder {
@@ -96,11 +97,16 @@ struct Encoder {
     var ffprobe: URL { folder.appendingPathComponent("ffprobe") }
 
     func probe(_ input: URL) throws -> MediaInfo {
-        let result = try runTool(ffprobe, ["-v", "error", "-select_streams", "a:0", "-show_streams",
+        let result = try runTool(ffprobe, ["-v", "error", "-show_streams",
                                            "-show_format", "-of", "json", input.path])
         guard let json = try JSONSerialization.jsonObject(with: result) as? [String: Any],
-              let stream = (json["streams"] as? [[String: Any]])?.first,
+              let streams = json["streams"] as? [[String: Any]],
+              let stream = streams.first(where: { $0["codec_type"] as? String == "audio" }),
               let codec = stream["codec_name"] as? String else { throw MusicError("文件没有可处理的音轨。") }
+        let coverIndex = streams.first { candidate in
+            candidate["codec_type"] as? String == "video" &&
+                (candidate["disposition"] as? [String: Int])?["attached_pic"] == 1
+        }?["index"] as? Int
         let format = json["format"] as? [String: Any] ?? [:]
         let tags = format["tags"] as? [String: String] ?? [:]
         let gain = tags.first(where: { $0.key.caseInsensitiveCompare("QT_ATTENUATION_DB") == .orderedSame })
@@ -108,7 +114,7 @@ struct Encoder {
         let seconds = Double(format["duration"] as? String ?? stream["duration"] as? String ?? "") ?? 0
         let bits = Int(stream["bit_rate"] as? String ?? "0") ?? 0
         return MediaInfo(seconds: seconds.isFinite ? seconds : 0, rate: bits / 1000, gain: gain,
-                         codec: codec, channels: stream["channels"] as? Int ?? 2)
+                         codec: codec, channels: stream["channels"] as? Int ?? 2, coverIndex: coverIndex)
     }
 
     func convert(_ input: URL, to output: URL, gain: Int, rate: Int) throws -> MediaInfo {
@@ -118,10 +124,12 @@ struct Encoder {
         let before = try probe(input)
         let baseline = before.gain ?? 0
         guard gain >= baseline else { throw MusicError("这首歌已降低 \(baseline) dB。要减小降幅，请添加未处理的原曲。") }
-        var command = ["-hide_banner", "-nostdin", "-v", "error", "-n", "-i", input.path,
-                       "-map", "0:a:0", "-map", "0:v:disp:attached_pic?", "-c:v", "mjpeg",
-                       "-vf", "scale=500:500:force_original_aspect_ratio=decrease", "-disposition:v", "attached_pic",
-                       "-ar", "44100", "-c:a", "libmp3lame", "-b:a", "\(rate)k",
+        var command = ["-hide_banner", "-nostdin", "-v", "error", "-n", "-i", input.path, "-map", "0:a:0"]
+        if let cover = before.coverIndex {
+            command += ["-map", "0:\(cover)", "-c:v", "mjpeg",
+                        "-vf", "scale=500:500:force_original_aspect_ratio=decrease", "-disposition:v", "attached_pic"]
+        }
+        command += ["-ar", "44100", "-c:a", "libmp3lame", "-b:a", "\(rate)k",
                        "-af", "volume=-\(gain - baseline)dB", "-id3v2_version", "3",
                        "-metadata", "QT_ATTENUATION_DB=\(gain)", "-metadata", "replaygain_track_gain=",
                        "-metadata", "replaygain_track_peak=", "-metadata", "replaygain_album_gain=",
@@ -133,6 +141,7 @@ struct Encoder {
         try runTool(ffmpeg, ["-nostdin", "-v", "error", "-xerror", "-i", output.path, "-map", "0:a:0", "-f", "null", "-"])
         let after = try probe(output)
         guard after.codec == "mp3", after.gain == gain, after.seconds > 0,
+              before.coverIndex == nil || after.coverIndex != nil,
               before.seconds <= 0 || abs(after.seconds - before.seconds) <= max(1.5, before.seconds * 0.02) else {
             throw MusicError("生成的 MP3 校验失败。")
         }
