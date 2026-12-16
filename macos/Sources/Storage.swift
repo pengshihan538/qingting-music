@@ -105,6 +105,26 @@ private struct WriteRecord: Codable {
     let partName: String
 }
 
+private struct Verification: Codable, Equatable {
+    let size: Int
+    let modified: Date
+    let created: Date
+    var checksum: String = ""
+
+    init?(_ url: URL) {
+        guard let props = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey, .creationDateKey]),
+              let size = props.fileSize, let modified = props.contentModificationDate,
+              let created = props.creationDate else { return nil }
+        self.size = size
+        self.modified = modified
+        self.created = created
+    }
+
+    func matches(_ other: Verification) -> Bool {
+        size == other.size && modified == other.modified && created == other.created
+    }
+}
+
 struct DeviceTransfer {
     let disk: Disk
     let state: URL
@@ -113,6 +133,16 @@ struct DeviceTransfer {
     private func check(write: Bool = false) throws {
         if let checkOverride { try checkOverride(write) } else { try disk.check(write: write) }
     }
+
+    private var index: URL { journal.deletingPathExtension().appendingPathExtension("verified.json") }
+    private func readIndex() -> [String: Verification] {
+        (try? JSONDecoder().decode([String: Verification].self, from: Data(contentsOf: index))) ?? [:]
+    }
+    private func saveIndex(_ verified: [String: Verification]) {
+        try? fm.createDirectory(at: state, withIntermediateDirectories: true)
+        if let data = try? JSONEncoder().encode(verified) { try? data.write(to: index, options: .atomic) }
+    }
+    func clearIndex() { try? fm.removeItem(at: index) }
 
     func list() throws -> [DeviceSong] {
         try check()
@@ -136,13 +166,23 @@ struct DeviceTransfer {
         }
         var result = TransferPlan(kind: kind, disk: disk)
         result.names = Set(current.map(\.id))
+        var verified = readIndex().filter { result.names.contains($0.key) }
         var toWrite = wanted
         for file in current {
             let desired = wantedByName[file.id]?.first
             let touched = kind == .replace || (kind == .add && desired != nil) ||
                 ((kind == .delete || kind == .receive) && selection.contains(file.id))
             guard touched else { continue }
-            let remote = VerifiedDeviceSong(file: file, checksum: try digest(file.url))
+            var facts = Verification(file.url)
+            let checksum: String
+            if let loaded = verified[file.id], let facts, loaded.matches(facts), !loaded.checksum.isEmpty {
+                checksum = loaded.checksum
+            } else {
+                checksum = try digest(file.url)
+                facts?.checksum = checksum
+                verified[file.id] = facts
+            }
+            let remote = VerifiedDeviceSong(file: file, checksum: checksum)
             if remote.checksum == desired?.outputHash {
                 result.kept += 1
                 toWrite.removeAll { $0.id == desired?.id }
@@ -152,6 +192,7 @@ struct DeviceTransfer {
             if try warehouse.stored(remote.checksum, library) == nil { result.receive.append(remote) }
             if desired != nil { result.retire.append(remote) }
         }
+        saveIndex(verified)
         result.writes = toWrite
         return result
     }
@@ -203,6 +244,7 @@ struct DeviceTransfer {
             }
         }
         try fm.createDirectory(at: state, withIntermediateDirectories: true)
+        var verified = readIndex()
         let oldByName = Dictionary(uniqueKeysWithValues: plan.retire.map { ($0.file.id, $0) })
         let replaced = Set(plan.writes.map { mediaKey($0.name) })
         for song in plan.writes {
@@ -229,6 +271,10 @@ struct DeviceTransfer {
                     try fm.moveItem(at: part, to: destination)
                 }
                 try fm.removeItem(at: journal)
+                var facts = Verification(destination)
+                facts?.checksum = song.outputHash
+                verified[mediaKey(song.name)] = facts
+                saveIndex(verified)
                 receipt.written += 1
             } catch {
                 try? recover()
@@ -242,8 +288,10 @@ struct DeviceTransfer {
                 throw MusicError("设备歌曲或仓库副本已改变，已停止删除。")
             }
             try fm.removeItem(at: item.file.url)
+            verified.removeValue(forKey: item.file.id)
             receipt.removed += 1
         }
+        saveIndex(verified)
         try check()
         return receipt
     }

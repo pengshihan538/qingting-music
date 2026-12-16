@@ -262,7 +262,7 @@ private final class MusicModel: ObservableObject {
         }
     }
 
-    func refreshDisks() {
+    func refreshDisks(clearVerification: Bool = false) {
         let exclude = [warehouse.folder, state] + (sourceFolder.map { [$0] } ?? [])
         let previous = diskID.isEmpty ? (settings.string(forKey: "volumeUUID") ?? "") : diskID
         let state = state
@@ -272,6 +272,7 @@ private final class MusicModel: ObservableObject {
             if let selected {
                 let transfer = DeviceTransfer(disk: selected, state: state)
                 if !selected.readOnly { try transfer.recover() }
+                if clearVerification { transfer.clearIndex() }
                 return (available, selected, try transfer.list())
             }
             return (available, nil, [])
@@ -585,7 +586,7 @@ private struct MainView: View {
                     Text("选择外接设备").tag("")
                     ForEach(model.disks) { Text($0.title).tag($0.id) }
                 }.disabled(model.busy)
-                Button("刷新") { model.refreshDisks() }.disabled(model.busy)
+                Button("刷新") { model.refreshDisks(clearVerification: true) }.disabled(model.busy)
             }
             HStack {
                 Button("全选当前结果") { model.checkedDevice.formUnion(visibleDevice.map(\.id)) }

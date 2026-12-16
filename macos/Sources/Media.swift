@@ -84,6 +84,7 @@ struct MediaInfo {
     let rate: Int
     let gain: Int?
     let codec: String
+    let channels: Int
 }
 
 struct Encoder {
@@ -106,7 +107,8 @@ struct Encoder {
             .flatMap { Int($0.value) }.flatMap { (0...48).contains($0) ? $0 : nil }
         let seconds = Double(format["duration"] as? String ?? stream["duration"] as? String ?? "") ?? 0
         let bits = Int(stream["bit_rate"] as? String ?? "0") ?? 0
-        return MediaInfo(seconds: seconds.isFinite ? seconds : 0, rate: bits / 1000, gain: gain, codec: codec)
+        return MediaInfo(seconds: seconds.isFinite ? seconds : 0, rate: bits / 1000, gain: gain,
+                         codec: codec, channels: stream["channels"] as? Int ?? 2)
     }
 
     func convert(_ input: URL, to output: URL, gain: Int, rate: Int) throws -> MediaInfo {
@@ -116,15 +118,17 @@ struct Encoder {
         let before = try probe(input)
         let baseline = before.gain ?? 0
         guard gain >= baseline else { throw MusicError("这首歌已降低 \(baseline) dB。要减小降幅，请添加未处理的原曲。") }
-        let command = ["-hide_banner", "-nostdin", "-v", "error", "-n", "-i", input.path,
+        var command = ["-hide_banner", "-nostdin", "-v", "error", "-n", "-i", input.path,
                        "-map", "0:a:0", "-map", "0:v:disp:attached_pic?", "-c:v", "mjpeg",
                        "-vf", "scale=500:500:force_original_aspect_ratio=decrease", "-disposition:v", "attached_pic",
-                       "-ar", "44100", "-ac", "2", "-c:a", "libmp3lame", "-b:a", "\(rate)k",
+                       "-ar", "44100", "-c:a", "libmp3lame", "-b:a", "\(rate)k",
                        "-af", "volume=-\(gain - baseline)dB", "-id3v2_version", "3",
                        "-metadata", "QT_ATTENUATION_DB=\(gain)", "-metadata", "replaygain_track_gain=",
                        "-metadata", "replaygain_track_peak=", "-metadata", "replaygain_album_gain=",
                        "-metadata", "replaygain_album_peak=", "-metadata", "R128_TRACK_GAIN=",
-                       "-metadata", "R128_ALBUM_GAIN=", "-f", "mp3", output.path]
+                       "-metadata", "R128_ALBUM_GAIN=", "-f", "mp3"]
+        if before.channels > 2 { command += ["-ac", "2"] }
+        command.append(output.path)
         try runTool(ffmpeg, command)
         try runTool(ffmpeg, ["-nostdin", "-v", "error", "-xerror", "-i", output.path, "-map", "0:a:0", "-f", "null", "-"])
         let after = try probe(output)

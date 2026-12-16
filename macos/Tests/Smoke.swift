@@ -4,6 +4,17 @@ func require(_ condition: Bool, _ message: String) throws {
     if !condition { throw MusicError(message) }
 }
 
+func rms(_ file: URL, encoder: Encoder) throws -> Double {
+    let data = try runTool(encoder.ffmpeg, ["-hide_banner", "-nostdin", "-v", "error", "-i", file.path,
+         "-af", "astats=metadata=1:reset=0,ametadata=print:key=lavfi.astats.Overall.RMS_level:file=-",
+         "-f", "null", "-"])
+    let prefix = "lavfi.astats.Overall.RMS_level="
+    let levels = String(decoding: data, as: UTF8.self).split(separator: "\n")
+        .filter { $0.hasPrefix(prefix) }.compactMap { Double($0.dropFirst(prefix.count)) }
+    guard let level = levels.last, level.isFinite else { throw MusicError("Could not measure test signal RMS.") }
+    return level
+}
+
 @main
 struct Smoke {
     static func main() throws {
@@ -34,6 +45,8 @@ struct Smoke {
         let original = library.first { $0.source == first.path }!
         let verified = try encoder.probe(store.url(original))
         try require(verified.codec == "mp3" && verified.gain == 24 && verified.rate == 320, "MP3 tags or codec do not match")
+        let attenuation = try rms(first, encoder: encoder) - rms(store.url(original), encoder: encoder)
+        try require(abs(attenuation - 24) < 0.8, "Measured attenuation was \(attenuation) dB")
         let coverProbe = try runTool(encoder.ffprobe, ["-v", "error", "-select_streams", "v:disp:attached_pic",
             "-show_entries", "stream=codec_name", "-of", "default=nw=1", store.url(library[0]).path])
         try require(String(decoding: coverProbe, as: UTF8.self).contains("mjpeg"), "Embedded artwork lost")

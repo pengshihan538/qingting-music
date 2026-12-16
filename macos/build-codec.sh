@@ -30,6 +30,8 @@ autoconf_cpu="$(uname -m)"
 cd "$scratch"
 tar -xf "$lame_archive"
 cd "lame-$lame_version"
+# This obsolete entry is declared in the old export list but never defined.
+sed -i '' '/^lame_init_old$/d' include/libmp3lame.sym
 CFLAGS="-O2 -Wno-implicit-function-declaration" ./configure --prefix="$prefix" \
   --build="$autoconf_cpu-apple-darwin" --host="$autoconf_cpu-apple-darwin" \
   --enable-shared --disable-static --disable-frontend --disable-gtktest --disable-nasm

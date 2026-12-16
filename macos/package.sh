@@ -21,6 +21,14 @@ intel="$artifacts/qingting-x86_64"
 mkdir -p "$app/Contents/MacOS" "$codec" "$mount"
 cp "$here/Info.plist" "$app/Contents/"
 plutil -lint "$app/Contents/Info.plist"
+iconset="$scratch/QingTing.iconset"
+mkdir -p "$iconset"
+for size in 16 32 128 256 512; do
+  sips -z "$size" "$size" "$here/AppIcon.png" --out "$iconset/icon_${size}x${size}.png" >/dev/null
+  double=$((size * 2))
+  sips -z "$double" "$double" "$here/AppIcon.png" --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
+done
+iconutil -c icns "$iconset" -o "$app/Contents/Resources/QingTing.icns"
 lipo -create "$arm/native/QingTing" "$intel/native/QingTing" -output "$app/Contents/MacOS/QingTing"
 chmod +x "$app/Contents/MacOS/QingTing"
 lipo "$app/Contents/MacOS/QingTing" -verify_arch arm64 x86_64
