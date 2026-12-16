@@ -1,0 +1,326 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ Title="轻听 · 随身音乐管理" Width="1160" Height="810" MinWidth="920" MinHeight="630" WindowStartupLocation="CenterScreen"
+ Background="#F2F5F6" Foreground="#182F33" FontFamily="Microsoft YaHei UI" FontSize="13" UseLayoutRounding="True" AllowDrop="True"
+ TextOptions.TextFormattingMode="Display" TextOptions.TextRenderingMode="ClearType">
+ <Window.Resources>
+  <SolidColorBrush x:Key="Ink" Color="#182F33"/><SolidColorBrush x:Key="Grey" Color="#65797D"/>
+  <SolidColorBrush x:Key="Accent" Color="#007F69"/>
+  <Style TargetType="Button">
+   <Setter Property="Cursor" Value="Hand"/><Setter Property="Foreground" Value="#203A3D"/>
+   <Setter Property="Background" Value="#FFFFFF"/><Setter Property="BorderBrush" Value="#DCE5E6"/>
+   <Setter Property="BorderThickness" Value="1"/><Setter Property="Padding" Value="14,0"/><Setter Property="Height" Value="35"/>
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+    <Grid><Border x:Name="plate" CornerRadius="8" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" Padding="{TemplateBinding Padding}">
+     <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Center" RecognizesAccessKey="True"/>
+    </Border><Border x:Name="shade" CornerRadius="8" Background="Transparent" IsHitTestVisible="False"/></Grid>
+    <ControlTemplate.Triggers>
+     <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="shade" Property="Background" Value="#0F005C50"/></Trigger>
+     <Trigger Property="IsPressed" Value="True"><Setter TargetName="shade" Property="Background" Value="#22003732"/></Trigger>
+     <Trigger Property="IsEnabled" Value="False"><Setter TargetName="plate" Property="Opacity" Value="0.46"/></Trigger>
+    </ControlTemplate.Triggers>
+   </ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style TargetType="Button" x:Key="Primary" BasedOn="{StaticResource {x:Type Button}}">
+    <Setter Property="Background" Value="#007F69"/><Setter Property="Foreground" Value="White"/><Setter Property="BorderThickness" Value="0"/><Setter Property="FontWeight" Value="DemiBold"/>
+  </Style>
+  <Style TargetType="Button" x:Key="Ghost" BasedOn="{StaticResource {x:Type Button}}">
+   <Setter Property="Background" Value="Transparent"/><Setter Property="BorderThickness" Value="0"/><Setter Property="Foreground" Value="#455F62"/><Setter Property="Padding" Value="9,0"/>
+  </Style>
+  <Style TargetType="Border" x:Key="Panel"><Setter Property="Background" Value="White"/><Setter Property="CornerRadius" Value="15"/><Setter Property="BorderBrush" Value="#DEE7E7"/><Setter Property="BorderThickness" Value="1"/></Style>
+  <Style TargetType="TextBlock" x:Key="H"><Setter Property="FontSize" Value="17"/><Setter Property="FontWeight" Value="DemiBold"/><Setter Property="VerticalAlignment" Value="Center"/></Style>
+  <Style TargetType="TextBlock" x:Key="Sub"><Setter Property="Foreground" Value="#667C80"/><Setter Property="FontSize" Value="12"/><Setter Property="VerticalAlignment" Value="Center"/></Style>
+  <Style TargetType="CheckBox">
+   <Setter Property="Cursor" Value="Hand"/><Setter Property="VerticalAlignment" Value="Center"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="CheckBox">
+    <StackPanel Orientation="Horizontal" Background="Transparent">
+     <Border x:Name="box" CornerRadius="4" BorderThickness="1" BorderBrush="#ABBCBE" Width="16" Height="16" Background="White">
+      <Path x:Name="tick" Data="M 2.5,7 L 5.8,10.2 L 11.4,4" Stroke="White" StrokeThickness="1.9" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Visibility="Hidden"/>
+     </Border><ContentPresenter VerticalAlignment="Center" Margin="7,0,0,0"/>
+    </StackPanel>
+    <ControlTemplate.Triggers>
+     <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="box" Property="BorderBrush" Value="#007F69"/></Trigger>
+     <Trigger Property="IsChecked" Value="True"><Setter TargetName="box" Property="Background" Value="#007F69"/><Setter TargetName="box" Property="BorderBrush" Value="#007F69"/><Setter TargetName="tick" Property="Visibility" Value="Visible"/></Trigger>
+     <Trigger Property="IsChecked" Value="{x:Null}"><Setter TargetName="box" Property="Background" Value="#007F69"/><Setter TargetName="box" Property="BorderBrush" Value="#007F69"/><Setter TargetName="tick" Property="Data" Value="M3,7 L11,7"/><Setter TargetName="tick" Property="Visibility" Value="Visible"/></Trigger>
+     <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.5"/></Trigger>
+    </ControlTemplate.Triggers>
+   </ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style x:Key="Search" TargetType="TextBox">
+   <Setter Property="Background" Value="Transparent"/><Setter Property="BorderThickness" Value="0"/><Setter Property="VerticalContentAlignment" Value="Center"/><Setter Property="Padding" Value="0"/><Setter Property="FontSize" Value="12"/>
+  </Style>
+  <Style TargetType="ScrollBar">
+   <Setter Property="Width" Value="10"/><Setter Property="Background" Value="Transparent"/>
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ScrollBar">
+    <Grid Background="Transparent">
+     <Track x:Name="PART_Track" Orientation="Vertical" IsDirectionReversed="True">
+      <Track.DecreaseRepeatButton><RepeatButton Command="ScrollBar.PageUpCommand" Opacity="0"/></Track.DecreaseRepeatButton>
+      <Track.Thumb><Thumb MinHeight="21"><Thumb.Template><ControlTemplate TargetType="Thumb"><Border Margin="2,3" CornerRadius="3" Background="#BDCFCC"/></ControlTemplate></Thumb.Template></Thumb></Track.Thumb>
+      <Track.IncreaseRepeatButton><RepeatButton Command="ScrollBar.PageDownCommand" Opacity="0"/></Track.IncreaseRepeatButton>
+     </Track>
+    </Grid>
+   </ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style TargetType="ListBox">
+   <Setter Property="BorderThickness" Value="0"/><Setter Property="Background" Value="White"/><Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled"/><Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Auto"/>
+   <Setter Property="HorizontalContentAlignment" Value="Stretch"/><Setter Property="VirtualizingStackPanel.IsVirtualizing" Value="True"/>
+   <Setter Property="ItemContainerStyle"><Setter.Value><Style TargetType="ListBoxItem">
+    <Setter Property="HorizontalContentAlignment" Value="Stretch"/><Setter Property="Padding" Value="0"/>
+    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem">
+     <Border x:Name="item" Background="Transparent" BorderBrush="#EFF2F3" BorderThickness="0,0,0,1"><ContentPresenter/></Border>
+     <ControlTemplate.Triggers>
+      <DataTrigger Binding="{Binding Marked}" Value="True"><Setter TargetName="item" Property="Background" Value="#EFFAF6"/></DataTrigger>
+      <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="item" Property="Background" Value="#F0F7F6"/></Trigger>
+     </ControlTemplate.Triggers>
+    </ControlTemplate></Setter.Value></Setter>
+   </Style></Setter.Value></Setter>
+  </Style>
+  <DataTemplate x:Key="Track">
+   <Grid Height="58" Margin="19,0,17,0" Background="Transparent" ToolTip="{Binding Hint}">
+    <Grid.ColumnDefinitions><ColumnDefinition Width="30"/><ColumnDefinition Width="53"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="52"/></Grid.ColumnDefinitions>
+    <CheckBox IsChecked="{Binding Marked,Mode=TwoWay,UpdateSourceTrigger=PropertyChanged}" VerticalAlignment="Center"/>
+    <Button Grid.Column="1" Width="41" Height="41" Padding="0" HorizontalAlignment="Left" BorderThickness="0" Tag="Play" ToolTip="点击封面试听 / 停止" AutomationProperties.Name="试听或停止">
+     <Button.Template><ControlTemplate TargetType="Button">
+      <Grid Background="Transparent">
+       <Border x:Name="DefaultArt" CornerRadius="6" Background="{Binding Tile}" Visibility="Collapsed">
+        <Grid Width="29" Height="29">
+         <Ellipse Fill="{Binding TileInk}"/>
+         <Ellipse Width="23" Height="23" Stroke="#44FFFFFF" StrokeThickness="0.7"/>
+         <Ellipse Width="18" Height="18" Stroke="#44FFFFFF" StrokeThickness="0.7"/>
+         <Ellipse Width="11" Height="11" Fill="#FFF2C4"/>
+         <Ellipse Width="4" Height="4" Fill="{Binding TileInk}"/>
+        </Grid>
+       </Border>
+       <Border x:Name="AlbumArt" CornerRadius="6" BorderBrush="#17042420" BorderThickness="0.7" RenderOptions.BitmapScalingMode="HighQuality">
+        <Border.Background><ImageBrush ImageSource="{Binding Cover}" Stretch="UniformToFill"/></Border.Background>
+       </Border>
+       <Border x:Name="Overlay" CornerRadius="6" Background="#96052320" Visibility="Hidden">
+        <TextBlock Foreground="White" Text="{Binding PlayGlyph}" FontFamily="Segoe MDL2 Assets" FontSize="17" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+       </Border>
+      </Grid>
+      <ControlTemplate.Triggers>
+       <DataTrigger Binding="{Binding Cover}" Value="{x:Null}"><Setter TargetName="DefaultArt" Property="Visibility" Value="Visible"/><Setter TargetName="AlbumArt" Property="Visibility" Value="Hidden"/></DataTrigger>
+       <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Overlay" Property="Visibility" Value="Visible"/></Trigger>
+       <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Overlay" Property="Visibility" Value="Visible"/></Trigger>
+       <DataTrigger Binding="{Binding Playing}" Value="True"><Setter TargetName="Overlay" Property="Visibility" Value="Visible"/></DataTrigger>
+      </ControlTemplate.Triggers>
+     </ControlTemplate></Button.Template>
+    </Button>
+    <StackPanel Grid.Column="2" VerticalAlignment="Center" Margin="0,0,12,0">
+     <TextBlock Text="{Binding Title}" Foreground="#203538" FontSize="13" FontWeight="DemiBold" TextTrimming="CharacterEllipsis"/>
+     <TextBlock Text="{Binding Detail}" Foreground="#708488" FontSize="11.5" TextTrimming="CharacterEllipsis" Margin="0,3,0,0"/>
+    </StackPanel>
+    <Border Grid.Column="3" Background="{Binding LabelFill}" CornerRadius="5" Padding="7,3" VerticalAlignment="Center">
+     <TextBlock Text="{Binding Label}" Foreground="{Binding LabelInk}" FontSize="11.5" VerticalAlignment="Center"/>
+    </Border>
+    <TextBlock Grid.Column="4" Text="{Binding Tail}" Foreground="#64797D" HorizontalAlignment="Right" VerticalAlignment="Center" FontFamily="Segoe UI" FontSize="12"/>
+   </Grid>
+  </DataTemplate>
+  <Style x:Key="RangeButton" TargetType="RepeatButton"><Setter Property="Focusable" Value="False"/><Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RepeatButton"><Border CornerRadius="3" Background="{TemplateBinding Background}" Height="5"/></ControlTemplate></Setter.Value></Setter></Style>
+  <Style TargetType="Slider">
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Slider">
+    <Grid Height="26" Background="Transparent"><Track x:Name="PART_Track" VerticalAlignment="Center">
+     <Track.DecreaseRepeatButton><RepeatButton Style="{StaticResource RangeButton}" Background="#00866C" Command="Slider.DecreaseLarge"/></Track.DecreaseRepeatButton>
+     <Track.Thumb><Thumb Width="17" Height="17" Cursor="Hand"><Thumb.Template><ControlTemplate TargetType="Thumb"><Ellipse Fill="White" Stroke="#00866C" StrokeThickness="4"/></ControlTemplate></Thumb.Template></Thumb></Track.Thumb>
+     <Track.IncreaseRepeatButton><RepeatButton Style="{StaticResource RangeButton}" Background="#DCE7E6" Command="Slider.IncreaseLarge"/></Track.IncreaseRepeatButton>
+    </Track></Grid>
+   </ControlTemplate></Setter.Value></Setter>
+  </Style>
+ </Window.Resources>
+ <Grid Background="#F2F5F6">
+  <Grid.RowDefinitions><RowDefinition Height="66"/><RowDefinition Height="180"/><RowDefinition Height="*"/><RowDefinition Height="47"/></Grid.RowDefinitions>
+  <Border Background="White" BorderBrush="#DFE7E7" BorderThickness="0,0,0,1">
+   <Grid Margin="25,0">
+    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+     <Border CornerRadius="11" Width="36" Height="36" Background="#007F69">
+      <Viewbox Width="25" Height="25"><Canvas Width="28" Height="28">
+       <Path Data="M3,17 L3,13 A11,11 0 0 1 25,13 L25,17" Stroke="White" StrokeThickness="2.4"/>
+       <Path Data="M3,13 Q1,13 1,16 L1,20 Q1,23 4,23 L7,23 L7,13 Z M25,13 Q27,13 27,16 L27,20 Q27,23 24,23 L21,23 L21,13 Z" Fill="White"/>
+       <Path Data="M10,16 L10,20 M14,12 L14,24 M18,15 L18,21" Stroke="#AAFFD7" StrokeThickness="2.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+      </Canvas></Viewbox>
+     </Border>
+     <TextBlock Text="轻听" VerticalAlignment="Center" FontWeight="Bold" FontSize="22" Margin="10,0,0,0"/>
+     <Border Width="1" Height="17" Background="#DCE5E6" Margin="17,0"/>
+     <TextBlock Text="随身音乐管理" VerticalAlignment="Center" Foreground="#63797B" FontSize="13"/>
+    </StackPanel>
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+     <Button x:Name="OpenLocal" Style="{StaticResource Ghost}" Margin="0,0,7,0"><StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE838;" VerticalAlignment="Center" FontSize="16" Margin="0,0,7,0"/><TextBlock Text="打开音乐仓库"/></StackPanel></Button>
+     <Button x:Name="ReloadLocal" Style="{StaticResource Ghost}" Margin="0,0,7,0"><StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE72C;" VerticalAlignment="Center" FontSize="15" Margin="0,0,7,0"/><TextBlock Text="刷新仓库"/></StackPanel></Button>
+     <Button x:Name="Settings" Style="{StaticResource Ghost}" Margin="0,0,7,0"><StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE713;" VerticalAlignment="Center" FontSize="15" Margin="0,0,7,0"/><TextBlock Text="设置"/></StackPanel></Button>
+     <Button x:Name="Help" Style="{StaticResource Ghost}" FontFamily="Segoe MDL2 Assets" FontSize="17" Content="&#xE897;" ToolTip="使用说明"/>
+    </StackPanel>
+   </Grid>
+  </Border>
+  <Grid Grid.Row="1" Margin="22,18,22,16">
+   <Grid.ColumnDefinitions><ColumnDefinition Width="1.36*"/><ColumnDefinition Width="16"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+   <Border x:Name="DropCard" CornerRadius="15" Background="#DAF3E9" ClipToBounds="True">
+    <Grid>
+     <Rectangle x:Name="DropOutline" RadiusX="15" RadiusY="15" Stroke="#8DCBB4" StrokeThickness="1.3" StrokeDashArray="5,4" Margin="1"/>
+     <Viewbox x:Name="CoverArt" Width="183" Margin="0,7,16,7" HorizontalAlignment="Right" IsHitTestVisible="False">
+      <Canvas Width="194" Height="140">
+       <Ellipse Width="152" Height="21" Fill="#1F148564" Canvas.Left="21" Canvas.Top="114"/>
+       <Canvas RenderTransformOrigin="0.5,0.5" Width="130" Height="110" Canvas.Left="33" Canvas.Top="14">
+        <Canvas.RenderTransform><RotateTransform Angle="-10"/></Canvas.RenderTransform>
+        <Ellipse Width="106" Height="106" Canvas.Left="28" Canvas.Top="2" Fill="#163D3D"/>
+        <Ellipse Width="90" Height="90" Canvas.Left="36" Canvas.Top="10" Stroke="#456B64" StrokeThickness="1.3"/>
+        <Ellipse Width="78" Height="78" Canvas.Left="42" Canvas.Top="16" Stroke="#355E58" StrokeThickness="1.4"/>
+        <Ellipse Width="66" Height="66" Canvas.Left="48" Canvas.Top="22" Stroke="#456B64" StrokeThickness="1.3"/>
+        <Ellipse Width="44" Height="44" Canvas.Left="59" Canvas.Top="33" Fill="#FFCE75"/>
+        <Ellipse Width="10" Height="10" Canvas.Left="76" Canvas.Top="50" Fill="#163D3D"/>
+        <Path Data="M91,9 A46,46 0 0 1 121,34 L110,39 A36,36 0 0 0 88,20 Z" Fill="#26FFFFFF"/>
+        <Rectangle Canvas.Top="17" Canvas.Left="-5" Width="86" Height="90" RadiusX="12" RadiusY="12" Fill="#047961"/>
+        <Rectangle Canvas.Top="13" Canvas.Left="-7" Width="86" Height="90" RadiusX="12" RadiusY="12" Fill="#20B78C"/>
+        <Path Data="M-7,76 Q13,46 32,65 Q56,82 79,60 L79,91 Q79,103 67,103 L5,103 Q-7,103 -7,91 Z" Fill="#169C7C"/>
+        <Path Data="M23,69 L23,41 L54,35 L54,63 M23,48 L54,42" Stroke="#F8FFEA" StrokeThickness="5" StrokeLineJoin="Round"/>
+        <Ellipse Width="17" Height="13" Canvas.Left="8" Canvas.Top="64" Fill="#F8FFEA"/><Ellipse Width="17" Height="13" Canvas.Left="39" Canvas.Top="58" Fill="#F8FFEA"/>
+       </Canvas>
+       <Path Data="M18,19 L19.7,25.2 L26,27 L19.7,28.8 L18,35 L16.1,28.8 L10,27 L16.1,25.2 Z M164,12 L165.8,18.5 L172,20 L165.8,22 L164,28 L162,22 L156,20 L162,18 Z" Fill="#15846F"/>
+       <Path Data="M168,94 L171,103 L180,106 L171,109 L168,118 L165,109 L156,106 L165,103 Z" Fill="#F7AF46"/>
+      </Canvas>
+     </Viewbox>
+     <StackPanel VerticalAlignment="Center" Margin="24,0,0,0" HorizontalAlignment="Left">
+      <TextBlock Text="拖入音频或文件夹" FontSize="21" FontWeight="Bold" Foreground="#113F36"/>
+      <TextBlock Text="自动降低音量，转成 MP3 存入仓库" Foreground="#426F62" FontSize="12.5" Margin="0,5,0,14"/>
+      <StackPanel Orientation="Horizontal">
+       <Button x:Name="Cloud" Style="{StaticResource Primary}" Height="34" Padding="12,0"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE8D6;" FontFamily="Segoe MDL2 Assets" Margin="0,0,7,0" VerticalAlignment="Center"/><TextBlock Text="从原曲选歌"/></StackPanel></Button>
+       <Button x:Name="AddFiles" Style="{StaticResource Ghost}" Foreground="#12654F" Content="选择文件" Margin="5,0,0,0"/>
+       <Button x:Name="AddFolder" Style="{StaticResource Ghost}" Foreground="#12654F" Content="选文件夹"/>
+      </StackPanel>
+     </StackPanel>
+    </Grid>
+   </Border>
+   <Border Grid.Column="2" Style="{StaticResource Panel}">
+    <Grid Margin="21,13">
+     <Grid.RowDefinitions><RowDefinition Height="38"/><RowDefinition Height="33"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+      <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE993;" Foreground="#007F69" FontSize="18" VerticalAlignment="Center" Margin="0,0,8,0"/>
+      <TextBlock Text="音量降低" FontWeight="DemiBold" VerticalAlignment="Center" FontSize="15"/>
+     </StackPanel>
+     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+      <Button x:Name="Less" Content="−" Height="27" Width="28" Padding="0" FontSize="17" ToolTip="减小降幅"/>
+      <TextBox x:Name="GainText" FontFamily="Segoe UI" FontSize="23" FontWeight="DemiBold" VerticalContentAlignment="Center" Width="43" TextAlignment="Center" MaxLength="2" Foreground="#007F69" BorderThickness="0" Text="24"/>
+      <TextBlock Text="dB" FontFamily="Segoe UI" FontWeight="DemiBold" Foreground="#007F69" FontSize="15" VerticalAlignment="Center" Margin="0,3,12,0"/>
+      <Button x:Name="More" Content="+" Height="27" Width="28" Padding="0" FontSize="17" ToolTip="增大降幅"/>
+     </StackPanel>
+     <Slider x:Name="Gain" Grid.Row="1" Minimum="0" Maximum="48" TickFrequency="1" Value="24" IsMoveToPointEnabled="True" IsSnapToTickEnabled="True" VerticalAlignment="Center" ToolTip="0 至 48 dB，数值越大，声音越轻"/>
+     <Grid Grid.Row="2" VerticalAlignment="Center" Margin="0,5,0,0">
+      <StackPanel Orientation="Horizontal">
+       <TextBlock Text="MP3" FontFamily="Segoe UI" FontWeight="DemiBold" Foreground="#486363" VerticalAlignment="Center" Margin="0,0,8,0"/>
+       <Button x:Name="Rate" Height="29" Padding="9,0" Background="#F6F9F8" ToolTip="更改 MP3 码率"><StackPanel Orientation="Horizontal"><TextBlock x:Name="RateLabel" Text="320 kbps" FontFamily="Segoe UI" FontSize="12"/><TextBlock Text="&#xE70D;" FontFamily="Segoe MDL2 Assets" FontSize="10" Margin="10,0,0,0" VerticalAlignment="Center"/></StackPanel></Button>
+      </StackPanel>
+      <Button x:Name="Reset" Content="恢复默认" Style="{StaticResource Ghost}" Foreground="#007F69" Height="30" HorizontalAlignment="Right" FontSize="12" Padding="6,0"/>
+     </Grid>
+    </Grid>
+   </Border>
+  </Grid>
+  <Grid Grid.Row="2" Margin="22,0,22,0">
+   <Grid.ColumnDefinitions><ColumnDefinition Width="1.1*"/><ColumnDefinition Width="16"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+   <Border Style="{StaticResource Panel}">
+    <Grid>
+     <Grid.RowDefinitions><RowDefinition Height="60"/><RowDefinition Height="34"/><RowDefinition Height="*"/><RowDefinition Height="64"/></Grid.RowDefinitions>
+     <Grid Margin="19,0,16,0">
+      <StackPanel Orientation="Horizontal">
+       <TextBlock Text="音乐仓库" Style="{StaticResource H}"/>
+       <Border Background="#EBF2F1" CornerRadius="8" VerticalAlignment="Center" Padding="8,2" Margin="9,1,0,0"><TextBlock x:Name="LocalCount" Foreground="#4C6D68" FontSize="12" Text="0"/></Border>
+      </StackPanel>
+      <Border Width="167" Height="32" BorderBrush="#E0E8E8" Background="#F8FAFA" BorderThickness="1" CornerRadius="8" HorizontalAlignment="Right">
+       <Grid Margin="10,0"><TextBlock Text="&#xE721;" FontFamily="Segoe MDL2 Assets" VerticalAlignment="Center" Foreground="#647F7C"/><TextBlock x:Name="LocalHint" Text="搜索歌名或歌手" Margin="22,0,0,0" IsHitTestVisible="False" Style="{StaticResource Sub}"/><TextBox x:Name="LocalSearch" Style="{StaticResource Search}" Margin="21,0,0,0"/></Grid>
+      </Border>
+     </Grid>
+     <Border Grid.Row="1" Background="#F6F9F9" BorderBrush="#ECF1F1" BorderThickness="0,1">
+      <Grid Margin="19,0">
+       <CheckBox x:Name="LocalAll" Content="全选" FontSize="12" Foreground="#546B6F" HorizontalAlignment="Left"/>
+       <TextBlock x:Name="LocalSelected" Style="{StaticResource Sub}" Margin="76,0,0,0" Text="已选 0 首"/>
+       <TextBlock Style="{StaticResource Sub}" HorizontalAlignment="Right" Text="降幅" Margin="0,0,66,0"/>
+       <TextBlock Style="{StaticResource Sub}" HorizontalAlignment="Right" Text="时长"/>
+      </Grid>
+     </Border>
+     <ListBox x:Name="LocalList" Grid.Row="2" ItemTemplate="{StaticResource Track}"/>
+     <StackPanel x:Name="EmptyLocal" Grid.Row="2" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed">
+      <TextBlock Text="&#xE8D6;" FontFamily="Segoe MDL2 Assets" FontSize="34" Foreground="#6D9B8D" HorizontalAlignment="Center" Margin="0,0,0,12"/>
+      <TextBlock x:Name="NoLocal" Text="拖入歌曲，开始建立音乐仓库" Foreground="#587477"/>
+     </StackPanel>
+     <Border Grid.Row="3" BorderBrush="#E5ECEC" BorderThickness="0,1,0,0">
+      <Grid Margin="13,0,16,0">
+       <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+        <Button x:Name="LocalDelete" Style="{StaticResource Ghost}" Content="移出仓库" ToolTip="将勾选的仓库副本放进回收站"/>
+        <Button x:Name="Recode" Style="{StaticResource Ghost}" Content="重新转换" ToolTip="按上方设置重新处理所选曲目"/>
+       </StackPanel>
+       <Button x:Name="Import" Style="{StaticResource Primary}" HorizontalAlignment="Right" Padding="17,0" Height="37">
+        <StackPanel Orientation="Horizontal"><TextBlock x:Name="ImportText" Text="导入所选"/><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE72A;" VerticalAlignment="Center" Margin="9,1,0,0"/></StackPanel>
+       </Button>
+      </Grid>
+     </Border>
+    </Grid>
+   </Border>
+   <Border Grid.Column="2" Style="{StaticResource Panel}">
+    <Grid>
+     <Grid.RowDefinitions><RowDefinition Height="60"/><RowDefinition Height="34"/><RowDefinition Height="*"/><RowDefinition Height="64"/></Grid.RowDefinitions>
+     <Grid Margin="19,0,12,0">
+      <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+       <TextBlock Text="设备音乐" Style="{StaticResource H}"/>
+       <Border x:Name="DrivePill" Background="#EDF2F3" CornerRadius="7" VerticalAlignment="Center" Padding="9,4" Margin="10,1,0,0">
+        <StackPanel Orientation="Horizontal"><Ellipse x:Name="Dot" Width="6" Height="6" Fill="#86989B" Margin="0,0,6,0"/><TextBlock x:Name="DriveStatus" Text="未选择设备" Foreground="#5F7479" FontSize="11.5"/></StackPanel>
+       </Border>
+      </StackPanel>
+      <StackPanel HorizontalAlignment="Right" Orientation="Horizontal">
+       <Button x:Name="SelectDrive" Content="选设备" Style="{StaticResource Ghost}" Padding="7,0" Foreground="#007F69" />
+       <Button x:Name="EjectDevice" Content="弹出" Style="{StaticResource Ghost}" Padding="7,0" ToolTip="安全弹出设备，等 Windows 确认后再拔线"/>
+       <Button x:Name="DeviceSearchButton" Style="{StaticResource Ghost}" FontFamily="Segoe MDL2 Assets" FontSize="15" Content="&#xE721;" ToolTip="搜索设备歌曲"/>
+       <Button x:Name="Refresh" Style="{StaticResource Ghost}" FontFamily="Segoe MDL2 Assets" FontSize="15" Content="&#xE72C;" ToolTip="刷新设备，下次同步时重新核对歌曲"/>
+      </StackPanel>
+      <Border x:Name="DeviceSearchBox" Visibility="Collapsed" Background="White" Margin="0,0,38,0" Padding="0,12">
+       <Grid><TextBox x:Name="DeviceSearch" VerticalContentAlignment="Center" Padding="8,0" BorderBrush="#C6D6D5" Margin="0,0,35,0"/><Button x:Name="CloseSearch" HorizontalAlignment="Right" Style="{StaticResource Ghost}" FontFamily="Segoe MDL2 Assets" Content="&#xE711;"/></Grid>
+      </Border>
+     </Grid>
+     <Border Grid.Row="1" Background="#F6F9F9" BorderBrush="#ECF1F1" BorderThickness="0,1">
+      <Grid Margin="19,0">
+       <CheckBox x:Name="DeviceAll" Content="全选" FontSize="12" Foreground="#546B6F" HorizontalAlignment="Left"/>
+       <TextBlock x:Name="DeviceSelected" Style="{StaticResource Sub}" Margin="76,0,0,0" Text="已选 0 首"/>
+       <TextBlock x:Name="Space" Style="{StaticResource Sub}" HorizontalAlignment="Right" Text="容量未知"/>
+      </Grid>
+     </Border>
+     <ListBox x:Name="DeviceList" Grid.Row="2" ItemTemplate="{StaticResource Track}"/>
+     <StackPanel x:Name="EmptyDevice" Grid.Row="2" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,0,0,6">
+      <Viewbox x:Name="Headphones" Width="168" Height="108" Margin="0,0,0,12">
+       <Canvas Width="184" Height="120">
+        <Ellipse Fill="#EDF6F3" Width="106" Height="106" Canvas.Left="39" Canvas.Top="7"/>
+        <Path Data="M9,61 L9,68 M16,53 L16,76 M23,45 L23,84 M30,54 L30,75 M37,59 L37,70 M147,59 L147,70 M154,53 L154,76 M161,44 L161,85 M168,53 L168,76 M175,61 L175,68" Stroke="#9CCFC0" StrokeThickness="3.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+        <Path Data="M55,72 L55,58 A37,37 0 0 1 129,58 L129,72" Stroke="#215D55" StrokeThickness="7" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+        <Path Data="M65,48 A29,29 0 0 1 119,48" Stroke="#82C7AE" StrokeThickness="4" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+        <Rectangle Width="23" Height="35" RadiusX="10" RadiusY="10" Canvas.Left="46" Canvas.Top="62" Fill="#2C6F65"/>
+        <Rectangle Width="23" Height="35" RadiusX="10" RadiusY="10" Canvas.Left="115" Canvas.Top="62" Fill="#2C6F65"/>
+        <Rectangle Width="14" Height="42" RadiusX="7" RadiusY="7" Canvas.Left="61" Canvas.Top="58" Fill="#50BB99" Stroke="White" StrokeThickness="2"/>
+        <Rectangle Width="14" Height="42" RadiusX="7" RadiusY="7" Canvas.Left="109" Canvas.Top="58" Fill="#50BB99" Stroke="White" StrokeThickness="2"/>
+        <Path Data="M134,16 L135.8,22.5 L142,24 L135.8,26 L134,32 L132,26 L126,24 L132,22 Z" Fill="#F0B352"/>
+       </Canvas>
+      </Viewbox>
+      <TextBlock x:Name="EmptyTitle" Text="选择音乐设备" FontSize="16" FontWeight="DemiBold" Foreground="#294643" HorizontalAlignment="Center"/>
+      <TextBlock x:Name="EmptyHint" Text="点击右上方的「选设备」开始连接" Margin="0,7,0,0" Style="{StaticResource Sub}" HorizontalAlignment="Center"/>
+     </StackPanel>
+     <Border Grid.Row="3" BorderBrush="#E5ECEC" BorderThickness="0,1,0,0">
+      <Grid Margin="12,0,16,0">
+       <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+        <Button x:Name="Backup" Content="收回仓库" Style="{StaticResource Ghost}" ToolTip="将所选歌曲复制回仓库，设备保留原曲"/>
+        <Button x:Name="Delete" Style="{StaticResource Ghost}" Foreground="#C34C47" Content="删除所选" ToolTip="仓库已有的直接从设备删除，缺少的先收回"/>
+       </StackPanel>
+       <Button x:Name="Replace" Content="全部替换" HorizontalAlignment="Right" ToolTip="只写入新增和变更的歌，未选中的旧歌从设备移除。仓库缺少的先收回。"/>
+      </Grid>
+     </Border>
+    </Grid>
+   </Border>
+  </Grid>
+  <Grid Grid.Row="3" Margin="25,0">
+   <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+   <Button x:Name="StopPlay" Style="{StaticResource Ghost}" FontFamily="Segoe MDL2 Assets" Content="&#xE71A;" ToolTip="停止试听" Visibility="Collapsed" Margin="0,0,6,0"/>
+   <TextBlock x:Name="Status" Grid.Column="1" Foreground="#55716F" Text="准备就绪" VerticalAlignment="Center" FontSize="12" TextTrimming="CharacterEllipsis"/>
+   <ProgressBar Grid.Column="2" x:Name="Progress" Foreground="#007F69" Background="#DDE8E6" BorderThickness="0" Width="156" Height="5" VerticalAlignment="Center" Maximum="1" Visibility="Collapsed"/>
+   <Button Grid.Column="3" x:Name="Cancel" Style="{StaticResource Ghost}" Content="取消" Visibility="Collapsed" Height="30" Margin="8,0,0,0"/>
+   <TextBlock Grid.Column="3" x:Name="BottomHint" Style="{StaticResource Sub}" Text="仅在本机处理" Margin="10,0,0,0"/>
+  </Grid>
+  <Border x:Name="DragMask" Grid.RowSpan="4" Background="#E8E0FBF1" Visibility="Collapsed" IsHitTestVisible="False">
+   <Border Margin="22" BorderBrush="#079975" BorderThickness="2" CornerRadius="14">
+    <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE898;" FontSize="44" Foreground="#007F69" HorizontalAlignment="Center"/><TextBlock x:Name="DragText" Text="松开即可转换并入库" FontSize="23" FontWeight="Bold" Margin="0,18,0,0"/></StackPanel>
+   </Border>
+  </Border>
+ </Grid>
+</Window>
