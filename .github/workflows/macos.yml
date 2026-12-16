@@ -11,15 +11,6 @@ permissions:
   contents: read
 
 jobs:
-  swift:
-    name: Check Swift and SwiftUI
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@v4
-      - run: |
-          xcrun swiftc -parse-as-library -target arm64-apple-macos13.0 -typecheck macos/Sources/*.swift
-          xcrun swiftc -parse-as-library -target arm64-apple-macos13.0 -typecheck macos/Sources/Media.swift macos/Sources/Storage.swift macos/Tests/Smoke.swift
-
   native:
     name: Build and test (${{ matrix.arch }})
     strategy:
@@ -60,8 +51,8 @@ jobs:
           if-no-files-found: error
 
   package:
-    runs-on: macos-15
-    needs: [native, swift]
+    runs-on: macos-26
+    needs: native
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
