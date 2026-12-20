@@ -16,8 +16,22 @@ internal static class Disk {
             using(var f=new FileStream(tmp,FileMode.CreateNew,FileAccess.Write,FileShare.None)){
                 f.Write(bytes,0,bytes.Length);f.Flush(true);
             }
-            if(File.Exists(path))File.Replace(tmp,path,backup,true);else File.Move(tmp,path);
+            if(!File.Exists(path)){File.Move(tmp,path);return;}
+            Replace(tmp,path,backup);
         }finally{if(File.Exists(tmp))File.Delete(tmp);}
+    }
+    // Retry only transient Windows file locks. Revalidate the old MP3 on every attempt.
+    public static void Replace(string tmp,string path,string backup,Action validate=null){
+        for(int attempt=0;;attempt++){
+            if(validate!=null)validate();
+            try{File.Replace(tmp,path,backup,true);return;}
+            catch(IOException ex){
+                int code=ex.HResult & 0xffff;
+                if(attempt>=3 || (code!=32 && code!=33 && code!=1175) ||
+                    !File.Exists(path) || !File.Exists(tmp))throw;
+                System.Threading.Thread.Sleep(40 << attempt);
+            }
+        }
     }
     public static string Key(string s){
         using(var sha=SHA256.Create())return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(s.ToUpperInvariant()))).Replace("-","").Substring(0,20);

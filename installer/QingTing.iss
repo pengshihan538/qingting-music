@@ -1,4 +1,4 @@
-﻿#define AppVersion "2.1.1"
+﻿#define AppVersion "2.5.0"
 #define FfmpegVersion "9.0.2"
 #define FfmpegFolder "ffmpeg-" + FfmpegVersion + "-essentials_build"
 #define FfmpegArchive FfmpegFolder + ".zip"

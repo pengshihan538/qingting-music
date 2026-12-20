@@ -15,7 +15,7 @@ if (!(Test-Path -LiteralPath $compiler -PathType Leaf)) {
 $source = Join-Path $PSScriptRoot 'src'
 $dist = Join-Path $PSScriptRoot 'dist'
 $appDir = (New-Item -ItemType Directory -Path (Join-Path $dist 'app') -Force).FullName
-$sources = @('Engine.cs','Device.cs','App.cs','Artwork.cs','Preferences.cs','Recovery.cs','SettingsUI.cs','DeviceProtection.cs') |
+$sources = @('Engine.cs','Device.cs','App.cs','Artwork.cs','Preferences.cs','Recovery.cs','SettingsUI.cs','DeviceProtection.cs','Playlists.cs','PlaylistUI.cs','Journey.cs','ProgressUI.cs','GainUI.cs','Originals.cs','OriginalUI.cs') |
     ForEach-Object { Join-Path $source $_ }
 $options = @('/nologo','/langversion:5','/optimize+','/platform:x64','/codepage:65001',"/resource:$source\Main.xaml,Main.xaml")
 $assemblies = @('System.dll','System.Core.dll','System.Xaml.dll','System.Web.Extensions.dll','System.Windows.Forms.dll',
@@ -35,7 +35,7 @@ if ($Test) {
         throw 'Pass the path to ffmpeg.exe using -Ffmpeg to run tests.'
     }
     $testDir = (New-Item -ItemType Directory -Path (Join-Path $dist 'tests') -Force).FullName
-    $testSources = @('Verify.cs','SyncTests.cs') | ForEach-Object { Join-Path (Join-Path $PSScriptRoot 'tests') $_ }
+    $testSources = @('Verify.cs','SyncTests.cs','PlaylistTests.cs','PlaylistUITests.cs','ProgressTests.cs') | ForEach-Object { Join-Path (Join-Path $PSScriptRoot 'tests') $_ }
     & $compiler @options '/target:exe' '/main:QingTing.Verify' "/out:$testDir\Verify.exe" @sources @testSources
     if ($LASTEXITCODE -ne 0) { throw 'Test build failed.' }
     foreach ($mode in 'test','sync','preview') {

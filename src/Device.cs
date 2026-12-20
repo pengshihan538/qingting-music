@@ -10,6 +10,8 @@ using System.Security.Cryptography;
 namespace QingTing {
 public class VerifiedTrack {
     public long Bytes, Modified, Created;
+    // Zero means that the file was scanned, not written by this installation.
+    public long WriteOrder;
     public string Digest;
     public bool Matches(DeviceSong song) {
         return song.Size==Bytes && song.Ticks==Modified && song.Created==Created &&
@@ -27,13 +29,33 @@ public class SyncPlan : IDisposable {
     public readonly List<Song> Same=new List<Song>(), Covers=new List<Song>(), New=new List<Song>(), Changed=new List<Song>();
     public readonly List<DeviceSong> Remove=new List<DeviceSong>(), Receive=new List<DeviceSong>();
     public readonly bool ReceiveOnly;
-    public bool IncludeCovers;
+    public bool IncludeCovers,StrictOrder;
     public int Checked, Received, Written;
     public long ReadBytes, WrittenBytes;
-    public List<Song> Writes {get{
-        return New.Concat(Changed).Concat(IncludeCovers?Covers:Enumerable.Empty<Song>()).ToList();
+    public List<Song> QuickWrites {get{
+        var skip=new HashSet<Song>(Same);
+        if(!IncludeCovers)skip.UnionWith(Covers);
+        return Wanted.Where(s=>!skip.Contains(s)).ToList();
     }}
-    public int Kept {get{return Same.Count+(IncludeCovers?0:Covers.Count);}}
+    public List<Song> Writes {get{return StrictOrder?new List<Song>(Wanted):QuickWrites;}}
+    public int Kept {get{return StrictOrder?0:Same.Count+(IncludeCovers?0:Covers.Count);}}
+    // Quick sync leaves retained songs in place, then appends the new writes.
+    // The two modes agree if those retained songs form a known, ordered prefix.
+    public bool OfferOrderChoice {get{
+        if(ReceiveOnly || Wanted.Count<2)return false;
+        var retained=new HashSet<Song>(Same);
+        if(!IncludeCovers)retained.UnionWith(Covers);
+        long previous=0;
+        for(int i=0;i<retained.Count;i++){
+            var s=Wanted[i];
+            if(!retained.Contains(s))return true;
+            if(retained.Count==1)return false;
+            long next=Owner.OrderOf(s.Name);
+            if(next<=previous)return true;
+            previous=next;
+        }
+        return false;
+    }}
     public bool NothingToDo {get{return Writes.Count==0 && Remove.Count==0 && Receive.Count==0;}}
     internal SyncPlan(Device owner,Engine eng,List<DeviceSong> old,List<Song> add,bool receiveOnly) {
         Owner=owner;Old=new List<DeviceSong>(old);Wanted=new List<Song>(add);ReceiveOnly=receiveOnly;
@@ -79,9 +101,7 @@ public partial class Device {
     }
     void SaveIndex() {
         try {
-            string next=indexPath+".tmp";
-            File.WriteAllText(next,Engine.Json().Serialize(index),new UTF8Encoding(false));
-            if(File.Exists(indexPath))File.Replace(next,indexPath,null,true);else File.Move(next,indexPath);
+            Disk.Write(indexPath,Engine.Json().Serialize(index),null);
         }catch(IOException){}catch(UnauthorizedAccessException){}
     }
     uint Volume(){
@@ -132,8 +152,12 @@ public partial class Device {
         VerifiedTrack v;
         return index.TryGetValue(f.Name,out v) && v.Matches(f)?v.Digest:null;
     }
-    void Remember(DeviceSong f,string hash){
-        index[f.Name]=new VerifiedTrack{Bytes=f.Size,Modified=f.Ticks,Created=f.Created,Digest=hash};
+    internal long OrderOf(string name){
+        VerifiedTrack entry;
+        return index.TryGetValue(name,out entry)?entry.WriteOrder:0;
+    }
+    void Remember(DeviceSong f,string hash,long order=0){
+        index[f.Name]=new VerifiedTrack{Bytes=f.Size,Modified=f.Ticks,Created=f.Created,Digest=hash,WriteOrder=order};
     }
     static void Copy(string from,string to,CancellationToken ct,Action<double> segment) {
         byte[] buf=new byte[262144];
@@ -196,11 +220,16 @@ public partial class Device {
                 if(!old.ContainsKey(s.Name))plan.New.Add(s);
             }
             int missing=touched.Count(d=>Known(d)==null),i=0;
+            double inspectTotal=Math.Max(1,touched.Where(d=>Known(d)==null).Sum(d=>(double)d.Size)),inspected=0;
             foreach(var d in touched){
                 ct.ThrowIfCancellationRequested();
                 if(!String.Equals(Path.Combine(root,d.Name),d.Path,StringComparison.OrdinalIgnoreCase) || !Engine.Audio.Contains(Path.GetExtension(d.Path)) || !d.Unchanged())throw new IOException("设备列表已变化，请刷新后重试。");
-                if(Known(d)==null){Check();i++;progress((i-1d)/missing,"核对未记录的歌曲  "+i+" / "+missing+"   "+d.Name);}
-                string hash=Inspect(plan,d,ct,x=>progress((i-1+x)/Math.Max(1,missing),"核对未记录的歌曲  "+i+" / "+missing+"   "+d.Name));
+                bool unseen=Known(d)==null;
+                if(unseen){Check();i++;}
+                string note="读取  "+i+" / "+missing+"   "+d.Name;
+                if(unseen)progress(inspected/inspectTotal,note);
+                string hash=Inspect(plan,d,ct,x=>progress((inspected+x*d.Size)/inspectTotal,note));
+                if(unseen)inspected+=d.Size;
                 plan.Hashes.Add(d.Name,hash);
                 Song current;
                 if(wanted.TryGetValue(d.Name,out current)){
@@ -218,7 +247,7 @@ public partial class Device {
     public int Apply(List<DeviceSong> touched,List<Song> add,bool receiveOnly,CancellationToken ct,Action<double,string> progress,Func<string,int> identify) {
         using(var plan=Prepare(touched,add,receiveOnly,ct,progress))return Commit(plan,ct,progress,identify);
     }
-    public int Commit(SyncPlan plan,CancellationToken ct,Action<double,string> progress,Func<string,int> identify){
+    public int Commit(SyncPlan plan,CancellationToken ct,Action<double,string> progress,Func<string,int> identify,Action finalizing=null){
         if(plan.Owner!=this)throw new InvalidOperationException("设备发生变化。");
         Check();ct.ThrowIfCancellationRequested();
         if(!plan.ReceiveOnly)VerifyWritable();
@@ -233,27 +262,31 @@ public partial class Device {
             if(!old.ContainsKey(s.Name) && File.Exists(Path.Combine(root,s.Name)))throw new IOException("设备上出现同名曲目，请刷新后重试。");
         }
         if(writes.Sum(s=>s.Bytes)>new DriveInfo(Path.GetPathRoot(root)).AvailableFreeSpace)
-            throw new IOException("设备可用空间不足，请先从设备删除一些已有仓库副本的歌曲。");
+            throw new IOException("设备空间不足。为保留旧歌直到校验完成，需先有 "+Engine.Size(writes.Sum(s=>s.Bytes))+" 可用空间。"+(plan.StrictOrder?"可改用快捷导入。":""));
         var receipts=new Dictionary<string,Song>(StringComparer.OrdinalIgnoreCase);
         var staged=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
         var replaced=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
         var installed=new List<Song>();
-        double total=Math.Max(1,writes.Count+plan.Receive.Count),done=0;
+        // Weight the slow device I/O by bytes. Budget for verification and final renames too.
+        double total=Math.Max(1,writes.Sum(s=>1.32*s.Bytes+65536)+
+            plan.Receive.Sum(d=>(double)d.Size)+retire.Sum(d=>.32*d.Size)),done=0;
+        int receiving=0;
         bool committed=false; int deleted=0;
         try{
             foreach(var d in plan.Receive){
                 ct.ThrowIfCancellationRequested();Check();
                 string digest=plan.Hashes[d.Name];
                 var existing=eng.Stored(digest);
-                if(existing!=null){receipts[d.Name]=existing;done++;continue;}
-                string status="收回仓库缺少的歌曲  "+(done+1)+" / "+plan.Receive.Count+"   "+d.Name;
+                receiving++;
+                if(existing!=null){receipts[d.Name]=existing;done+=d.Size;continue;}
+                string status="收回仓库缺少的歌曲  "+receiving+" / "+plan.Receive.Count+"   "+d.Name;
                 progress(done/total,status);
                 string tmp;
                 if(!plan.Pending.TryGetValue(d.Name,out tmp)){
                     Directory.CreateDirectory(plan.Scratch);
                     tmp=Path.Combine(plan.Scratch,d.Name);
                     plan.Pending[d.Name]=tmp;
-                    Copy(d.Path,tmp,ct,x=>progress((done+.94*x)/total,status));
+                    Copy(d.Path,tmp,ct,x=>progress((done+.85*x*d.Size)/total,status));
                     plan.ReadBytes+=d.Size;
                 }
                 if(!d.Unchanged() || Engine.Hash(tmp)!=digest) {
@@ -263,7 +296,8 @@ public partial class Device {
                 var receipt=eng.Receive(tmp,d.Name,digest,ct,identify,true);
                 if(eng.Lib.Songs.Count>before)plan.Received++;
                 receipts[d.Name]=receipt;
-                done++;
+                done+=d.Size;
+                progress(done/total,status);
             }
             if(plan.ReceiveOnly)return plan.Received;
             if(writes.Count==0 && retire.Count==0)return plan.Received;
@@ -272,16 +306,17 @@ public partial class Device {
             int pos=0;
             foreach(var s in writes){
                 ct.ThrowIfCancellationRequested();Check();
-                string status="仅写入变动的歌曲  "+(++pos)+" / "+writes.Count+"   "+s.Name;
+                string status=(plan.StrictOrder?"按列表顺序写入  ":"仅写入变动的歌曲  ")+(++pos)+" / "+writes.Count+"   "+s.Name;
                 progress(done/total,status);
                 string temp=Path.Combine(root,".qt-"+plan.Id+"-"+pos+".part");
                 if(File.Exists(temp))throw new IOException("设备存在临时文件，请刷新后重试。");
                 staged.Add(s.Name,temp);
-                Copy(s.Output,temp,ct,x=>progress((done+.9*x)/total,status));
+                Copy(s.Output,temp,ct,x=>progress((done+x*s.Bytes)/total,status));
                 plan.WrittenBytes+=s.Bytes;
-                progress((done+.92)/total,"校验写入  "+pos+" / "+writes.Count+"   "+s.Name);
+                progress((done+s.Bytes)/total,"校验写入  "+pos+" / "+writes.Count+"   "+s.Name);
                 if(Engine.Hash(temp)!=s.OutputHash)throw new IOException("新歌校验失败，设备旧歌尚未移除。");
-                done++;
+                done+=1.32*s.Bytes;
+                progress(done/total,"已校验  "+pos+" / "+writes.Count+"   "+s.Name);
             }
             // Recheck local copies after the confirmation window and any slow writes.
             foreach(var d in retire){
@@ -294,28 +329,40 @@ public partial class Device {
             }
             Check();ct.ThrowIfCancellationRequested();
             if(plan.Old.Any(d=>!d.Unchanged()))throw new IOException("写入期间设备内容发生变化，请刷新重试。");
-            progress(.99,"正在更新设备曲目，请保持连接…");
+            if(finalizing!=null)finalizing();
+            ct.ThrowIfCancellationRequested();
+            progress(done/total,"正在更新设备曲目，请保持连接…");
+            long sequence=index.Values.Select(v=>v.WriteOrder).DefaultIfEmpty(0).Max();
             foreach(var s in writes) {
                 Check();
                 string dst=Path.Combine(root,s.Name);
                 if(old.ContainsKey(s.Name)){
-                    progress(.99,"正在核对待替换的文件   "+s.Name);
+                    progress(done/total,"正在核对待替换的文件   "+s.Name);
                     VerifyRetirement(plan,old[s.Name]);
+                    done+=.32*old[s.Name].Size;
                     string hold=Path.Combine(root,".qt-"+plan.Id+"-"+replaced.Count+".old");
                     File.Move(dst,hold);replaced.Add(s.Name,hold);
                 }
+                // Renaming over a recently moved name can restore its old creation time.
+                // Keep the timestamp of the actual write along with the copy sequence.
+                var created=File.GetCreationTimeUtc(staged[s.Name]);
                 File.Move(staged[s.Name],dst);installed.Add(s);
+                if(File.GetCreationTimeUtc(dst)!=created)File.SetCreationTimeUtc(dst,created);
                 var installedFile=new DeviceSong(dst);
                 if(installedFile.Size!=s.Bytes)throw new IOException("更新后文件大小不符。");
-                Remember(installedFile,s.OutputHash);
+                Remember(installedFile,s.OutputHash,++sequence);
+                done+=65536;
+                progress(done/total,"更新曲目  "+installed.Count+" / "+writes.Count+"   "+s.Name);
             }
             plan.Written=installed.Count;committed=true;
             foreach(string hold in replaced.Values){Check();File.Delete(hold);}
             foreach(var d in plan.Remove){
                 Check();
-                progress(.99,"删除前核对  "+(deleted+1)+" / "+plan.Remove.Count+"   "+d.Name);
+                progress(done/total,"删除前核对  "+(deleted+1)+" / "+plan.Remove.Count+"   "+d.Name);
                 VerifyRetirement(plan,d);
                 File.Delete(d.Path);index.Remove(d.Name);deleted++;
+                done+=.32*d.Size;
+                progress(done/total,"整理曲目  "+deleted+" / "+plan.Remove.Count+"   "+d.Name);
             }
             return plan.Received;
         }catch(Exception ex){

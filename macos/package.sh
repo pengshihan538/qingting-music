@@ -44,7 +44,7 @@ codesign --force --sign - "$app"
 codesign --verify --strict --deep "$app"
 ln -s /Applications "$stage/Applications"
 cat > "$stage/安装说明.txt" <<'EOF'
-轻听 2.2.0 · macOS
+轻听 2.5.0 · macOS
 
 将「轻听」拖入「Applications」后启动。支持 macOS 13 或更新版本，以及 Apple 芯片和 Intel Mac。
 转换组件已随应用附带。
@@ -55,7 +55,7 @@ cat > "$stage/安装说明.txt" <<'EOF'
 这是预览版，安装包尚未取得 Apple Developer ID 签名和公证。
 EOF
 
-dmg="$out/QingTing-2.2.0-macOS-universal.dmg"
+dmg="$out/QingTing-2.5.0-macOS-universal.dmg"
 hdiutil create -volname "QingTing" -srcfolder "$stage" -format UDZO -fs HFS+ -ov "$dmg"
 hdiutil verify "$dmg"
 hdiutil attach "$dmg" -readonly -nobrowse -mountpoint "$mount"
@@ -80,6 +80,6 @@ hdiutil detach "$mount"
 
 cp "$here/build-codec.sh" "$arm/codec/Upstream/"
 cp -R "$arm/codec/Notices" "$arm/codec/Upstream/"
-tar -C "$arm/codec/Upstream" -czf "$out/QingTing-2.2.0-Codec-Sources.tar.gz" .
+tar -C "$arm/codec/Upstream" -czf "$out/QingTing-2.5.0-Codec-Sources.tar.gz" .
 cd "$out"
 shasum -a 256 QingTing-* > SHA256SUMS.txt

@@ -12,6 +12,7 @@ using System.Web.Script.Serialization;
 
 namespace QingTing {
 public class Song {
+    public OriginalFile Original {get;set;}
     public string Source {get;set;}
     public string Name {get;set;}
     public string SourceHash {get;set;}
@@ -37,7 +38,7 @@ public class Song {
         return !String.IsNullOrEmpty(Output) && Gain==gain && Rate==rate && File.Exists(Output);
     }
 }
-public class Library {
+public partial class Library {
     public List<Song> Songs = new List<Song>();
     public Dictionary<string,int> Known = new Dictionary<string,int>();
     public int Gain=24, Rate=320;
@@ -57,7 +58,7 @@ public class DeviceSong {
             && (f.Attributes&(FileAttributes.ReparsePoint|FileAttributes.System|FileAttributes.Hidden))==0;
     }
 }
-public class Engine {
+public partial class Engine {
     public readonly string Data, Music, Tools, Converted;
     public string Root {get;private set;}
     public Preferences Options {get; private set;}
@@ -92,6 +93,7 @@ public class Engine {
                     if(String.Equals(item.Source,item.Output,StringComparison.OrdinalIgnoreCase))item.Source=dst;
                     item.Output=dst;
                 }
+                loaded.RestorePlaylists();
                 Lib=loaded;
                 if(candidate!=db && (!File.Exists(db) || File.ReadAllText(db,Encoding.UTF8)!=raw))
                     Notice="已从备份恢复音乐仓库";
@@ -108,9 +110,10 @@ public class Engine {
     }
     public static JavaScriptSerializer Json(){return new JavaScriptSerializer{MaxJsonLength=Int32.MaxValue};}
     public void Save() {
+        Lib.SyncPlaylistMembers();
         string p=Path.Combine(Data,"library.json");
         string raw=Json().Serialize(Lib);
-        Disk.Write(p,raw,p+".bak");
+        if(!File.Exists(p) || File.ReadAllText(p,Encoding.UTF8)!=raw)Disk.Write(p,raw,p+".bak");
         string mirror=Path.Combine(Music,"轻听.仓库备份.json");
         if(!File.Exists(mirror) || File.ReadAllText(mirror,Encoding.UTF8)!=raw)Disk.Write(mirror,raw,null);
     }
@@ -165,6 +168,7 @@ public class Engine {
             }catch(InvalidDataException){restored.Gain=restored.BaseGain=-1;}
             Lib.Songs.Add(restored);
         }
+        Lib.SyncPlaylistMembers();
     }
     public Song Stored(string digest) {
         return Lib.Songs.FirstOrDefault(t=>t.Includes(digest) &&
@@ -192,6 +196,7 @@ public class Engine {
             s.Duration=DurationOf(log); s.Gain=applied; s.OutputHash=digest;
             if(s.Duration<=0) throw new IOException("未能验证设备曲目，已停止操作。");
             s.Rate=Bitrate(log);
+            s.Original=StoreOriginal(file,digest,applied,token);
             s.Output=Path.Combine(Converted,newName);
             if(staged && String.Equals(Path.GetPathRoot(file),Path.GetPathRoot(Converted),StringComparison.OrdinalIgnoreCase)){
                 token.ThrowIfCancellationRequested();
@@ -224,7 +229,7 @@ public class Engine {
         var old=Lib.Songs.FirstOrDefault(s=>String.Equals(s.Output,file,StringComparison.OrdinalIgnoreCase));
         if(old!=null && File.Exists(old.Output) && Hash(file)==old.OutputHash) return old;
         var hash=Hash(file);
-        old=Lib.Songs.FirstOrDefault(s=>s.SourceHash==hash || s.Includes(hash));
+        old=Lib.Songs.FirstOrDefault(s=>s.SourceHash==hash || s.Includes(hash) || (s.Original!=null && s.Original.Hash==hash));
         if(old!=null) {
             if(old.SourceHash==hash && !File.Exists(old.Source)) old.Source=file;
             return old;
@@ -238,16 +243,32 @@ public class Engine {
         Lib.Songs.Add(item); return item;
     }
     static string Quote(string s){return "\""+s.Replace("\"","")+"\"";}
-    public static string Run(string exe,string args,CancellationToken token) {
+    static string EncodingLog(StreamReader reader,Action<double> progress){
+        var log=new StringBuilder();
+        string line;double duration=0;
+        while((line=reader.ReadLine())!=null){
+            if(duration==0 && line.Contains("Duration:"))duration=DurationOf(line);
+            if(line.StartsWith("out_time_us=",StringComparison.Ordinal)){
+                long us;
+                if(duration>0 && Int64.TryParse(line.Substring(12),out us))
+                    progress(Math.Max(0,Math.Min(.94,.94*us/1000000/duration)));
+            }
+            log.AppendLine(line);
+        }
+        return log.ToString();
+    }
+    public static string Run(string exe,string args,CancellationToken token,Action<double> progress=null) {
         token.ThrowIfCancellationRequested();
+        if(progress!=null)args="-progress pipe:2 "+args;
         var info=new ProcessStartInfo(exe,args) {UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true,StandardErrorEncoding=Encoding.UTF8,WorkingDirectory=Path.GetDirectoryName(exe)};
         using(var p=Process.Start(info)) {
-            var errors=p.StandardError.ReadToEndAsync();
+            var errors=progress==null?p.StandardError.ReadToEndAsync():
+                System.Threading.Tasks.Task.Run(()=>EncodingLog(p.StandardError,progress));
             var stdout=p.StandardOutput.BaseStream.CopyToAsync(Stream.Null);
             while(!p.WaitForExit(120)) {
                 if(token.IsCancellationRequested) {
                     try {p.Kill();} catch {}
-                    p.WaitForExit(); token.ThrowIfCancellationRequested();
+                    p.WaitForExit();errors.Wait();stdout.Wait();token.ThrowIfCancellationRequested();
                 }
             }
             stdout.Wait(); string log=errors.Result;
@@ -267,56 +288,100 @@ public class Engine {
         var m=Regex.Match(log,@"mean_volume: (-?[\d.]+) dB");
         return m.Success ? (double?)double.Parse(m.Groups[1].Value,CultureInfo.InvariantCulture) : null;
     }
-    public void ConvertSong(Song s,int gain,int rate,CancellationToken token) {
+    public void ConvertSong(Song s,int gain,int rate,CancellationToken token,Action<double> progress=null) {
+        if(s.Output!=null && File.Exists(s.Output))EnsureOriginal(s,s.Gain,token);
+        if(s.Original!=null && File.Exists(OriginalPath(s)))
+            EncodeSong(s,gain,rate,token,progress,OriginalPath(s),s.Original.Hash,s.Original.Gain,false);
+        else EncodeSong(s,gain,rate,token,progress,s.Source,s.SourceHash,s.BaseGain,false);
+    }
+    public bool AdjustVolume(Song s,int target,int rate,int prior,CancellationToken token,Action<double> progress=null){
+        token.ThrowIfCancellationRequested();
+        if(target<0 || target>48)throw new IOException("总降幅须在 0 到 48 dB 之间。");
+        int current=s.Gain<0?prior:s.Gain;
+        if(current<0 || current>48)throw new IOException("请先确认当前降幅。");
+        if(!File.Exists(s.Output) || !String.Equals(s.Output,Path.Combine(Converted,s.Name),StringComparison.OrdinalIgnoreCase) ||
+            Hash(s.Output)!=s.OutputHash)throw new IOException("仓库文件已改变，请刷新仓库。");
+        if(current==target && (rate==0 || rate==s.Rate)){
+            if(s.Gain>=0)return false;
+            string log=Run(Path.Combine(Tools,"ffmpeg.exe"),"-nostdin -hide_banner -xerror -i "+Quote(s.Output)+" -map 0:a:0 -f null -",token);
+            if(!Regex.IsMatch(log,@"Audio: mp3"))throw new IOException("没有有效的 MP3 音轨。");
+            token.ThrowIfCancellationRequested();
+            EnsureOriginal(s,current,token);
+            s.Gain=s.BaseGain=current;Lib.Known[s.OutputHash]=current;
+            return true;
+        }
+        EnsureOriginal(s,current,token);
+        if(rate==0)rate=new[]{128,192,256,320}.Contains(s.Rate)?s.Rate:Lib.Rate;
+        EncodeSong(s,target,rate,token,progress,OriginalPath(s),s.Original.Hash,s.Original.Gain,true);
+        return true;
+    }
+    void EncodeSong(Song s,int gain,int rate,CancellationToken token,Action<double> progress,
+                    string input,string inputHash,int baseline,bool editing){
         if(gain<0 || gain>48 || !new[]{128,192,256,320}.Contains(rate)) throw new ArgumentException("请选择有效的音量和码率。");
-        if(s.BaseGain<0)throw new IOException("请先确认这首歌是否已经降过音量。");
+        if(baseline<0)throw new IOException("请先确认这首歌是否已经降过音量。");
         if(s.Ready(gain,rate) && Hash(s.Output)==s.OutputHash) {s.Error=null; return;}
-        if(!File.Exists(s.Source)) throw new IOException("原文件已移动或设备已断开，请重新添加原文件。");
-        if(Hash(s.Source)!=s.SourceHash) throw new IOException("原文件内容已改变，请移除此条目后重新添加。");
-        if(gain<s.BaseGain) throw new IOException("此文件已降低 "+s.BaseGain+" dB。要减少降幅，请添加原始音频。");
+        if(!File.Exists(input)) throw new IOException("原文件已移动或设备已断开，请重新添加原文件。");
+        if(Hash(input)!=inputHash) throw new IOException("原文件内容已改变，请移除此条目后重新添加。");
+        if(gain<baseline) throw new IOException("此文件已降低 "+baseline+" dB。要减少降幅，请添加原始音频。");
         string ff=Path.Combine(Tools,"ffmpeg.exe"), special=Path.Combine(Tools,"av3a","ffmpeg.exe");
         string id=Guid.NewGuid().ToString("N");
         string temp=Path.Combine(Music,"."+id+".part"), wave=Path.Combine(Data,id+".wav");
-        string dst=Path.Combine(Converted,s.Name);
+        string outputName=s.Name;
+        string dst=Path.Combine(Converted,outputName);
         bool verifiedPrevious=File.Exists(dst) && String.Equals(s.Output,dst,StringComparison.OrdinalIgnoreCase) && Hash(dst)==s.OutputHash;
+        if(editing && !verifiedPrevious)throw new IOException("仓库文件已改变，未覆盖。");
         if(File.Exists(dst) && !verifiedPrevious) {
-            s.Name=Unique(Converted,s.Name,Lib.Songs.Where(x=>x!=s).Select(x=>x.Name));
-            dst=Path.Combine(Converted,s.Name);
+            outputName=Unique(Converted,s.Name,Lib.Songs.Where(x=>x!=s).Select(x=>x.Name));
+            dst=Path.Combine(Converted,outputName);
         }
         string common="-nostdin -hide_banner -nostats -n -i ";
         string cover=null;
-        try{cover=Artwork.CoverFile(this,s.Source,token);}catch(OperationCanceledException){throw;}catch{}
+        try{
+            cover=Artwork.CoverFile(this,input,token);
+            if(cover==null && editing && !String.Equals(input,dst,StringComparison.OrdinalIgnoreCase))
+                cover=Artwork.CoverFile(this,dst,token);
+        }catch(OperationCanceledException){throw;}catch{}
         string map=cover==null?" -map 0:a:0 -vn":" -i "+Quote(cover)+" -map 0:a:0 -map 1:v:0 -c:v copy -disposition:v:0 attached_pic -metadata:s:v:0 title=Cover -metadata:s:v:0 comment=\"Cover (front)\"";
-        string opts=map+" -sn -dn -map_metadata 0 -af volumedetect,volume=-"+(gain-s.BaseGain)+"dB -ar 44100 -c:a libmp3lame -b:a "+rate+"k -id3v2_version 3 -metadata replaygain_track_gain= -metadata replaygain_track_peak= -metadata replaygain_album_gain= -metadata replaygain_album_peak= -metadata R128_TRACK_GAIN= -metadata R128_ALBUM_GAIN= -metadata QT_ATTENUATION_DB="+gain+" -f mp3 "+Quote(temp);
+        string opts=map+" -sn -dn -map_metadata 0 -af volumedetect,volume=-"+(gain-baseline)+"dB -ar 44100 -c:a libmp3lame -b:a "+rate+"k -id3v2_version 3 -metadata replaygain_track_gain= -metadata replaygain_track_peak= -metadata replaygain_album_gain= -metadata replaygain_album_peak= -metadata R128_TRACK_GAIN= -metadata R128_ALBUM_GAIN= -metadata QT_ATTENUATION_DB="+gain+" -f mp3 "+Quote(temp);
         try {
             string inputLog;
-            try {inputLog=Run(ff,common+Quote(s.Source)+opts,token);}
+            try {inputLog=Run(ff,common+Quote(input)+opts,token,progress);}
             catch(InvalidDataException) {
                 if(File.Exists(temp)) File.Delete(temp);
                 if(!File.Exists(special))throw;
-                Run(special,common+Quote(s.Source)+" -map 0:a:0 -vn -ac 2 -c:a pcm_f32le -rf64 auto "+Quote(wave),token);
-                inputLog=Run(ff,common+Quote(wave)+opts,token);
+                Run(special,common+Quote(input)+" -map 0:a:0 -vn -ac 2 -c:a pcm_f32le -rf64 auto "+Quote(wave),token);
+                inputLog=Run(ff,common+Quote(wave)+opts,token,progress);
             }
             string log=Run(ff,"-nostdin -hide_banner -nostats -xerror -i "+Quote(temp)+" -map 0:a:0 -af volumedetect -f null -",token);
             double seconds=DurationOf(log), original=DurationOf(inputLog);
             if(seconds<=0 || new FileInfo(temp).Length<300) throw new IOException("没有读到可用的音频。");
-            if(original>0 && Math.Abs(seconds-original)>Math.Max(1.5,original*.015) && Audio.Contains(Path.GetExtension(s.Source)) && !inputLog.Contains("Estimating duration")) throw new IOException("转换前后时长不一致，已保留原文件。");
+            if(original>0 && Math.Abs(seconds-original)>Math.Max(1.5,original*.015) && Audio.Contains(Path.GetExtension(input)) && !inputLog.Contains("Estimating duration")) throw new IOException("转换前后时长不一致，已保留原文件。");
             double? a=VolumeOf(inputLog), b=VolumeOf(log);
-            if(a.HasValue && b.HasValue && a.Value>-40 && gain-s.BaseGain>=6 && b.Value>a.Value-(gain-s.BaseGain)+1.5) throw new IOException("降音量校验未通过。");
+            if(a.HasValue && b.HasValue && a.Value>-40 && gain-baseline>=6 && b.Value>a.Value-(gain-baseline)+1.5) throw new IOException("降音量校验未通过。");
             token.ThrowIfCancellationRequested();
             string hash=Hash(temp);
+            if(s.Original==null)s.Original=StoreOriginal(input,inputHash,baseline,token);
+            token.ThrowIfCancellationRequested();
             if(File.Exists(dst)) {
-                if(!verifiedPrevious || Hash(dst)!=s.OutputHash)throw new IOException("仓库文件已改变，未覆盖。");
-                File.Replace(temp,dst,null,true);
-            } else File.Move(temp,dst);
+                Disk.Replace(temp,dst,null,delegate{
+                    token.ThrowIfCancellationRequested();
+                    if(!verifiedPrevious || Hash(dst)!=s.OutputHash)throw new IOException("仓库文件已改变，未覆盖。");
+                });
+            } else if(editing)throw new IOException("仓库文件已移除，未写入。");
+            else File.Move(temp,dst);
             if(verifiedPrevious){
                 s.RememberVersion(s.OutputHash);
                 s.RememberVersion(s.BeforeCoverHash);
             }
             if(String.Equals(s.Source,dst,StringComparison.OrdinalIgnoreCase)){s.SourceHash=hash;s.BaseGain=gain;}
+            if(s.Name!=outputName) {
+                if(Lib.Songs.Contains(s))Lib.RenamePlaylistMember(s.Name,outputName);
+                s.Name=outputName;
+            }
             s.Output=dst; s.OutputHash=hash; s.Gain=gain; s.Rate=rate; s.Duration=seconds;s.BeforeCoverHash=null;
             s.Bytes=new FileInfo(dst).Length; s.Error=null;
             Lib.Known[hash]=gain;
+            if(progress!=null)progress(1);
         } finally {
             if(File.Exists(temp)) File.Delete(temp);
             if(File.Exists(wave)) File.Delete(wave);

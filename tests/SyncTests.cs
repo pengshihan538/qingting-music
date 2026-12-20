@@ -36,7 +36,7 @@ public static class SyncTests {
             var panel=(DockPanel)child.Children[1];
             var top=(StackPanel)panel.Children[0];
             if(plan.Covers.Count>0) {
-                var control=(CheckBox)top.Children[2];
+                var control=top.Children.OfType<CheckBox>().Single();
                 control.IsChecked=true;
                 control.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
                 Check(plan.IncludeCovers && plan.Writes.Count==plan.New.Count+plan.Changed.Count+plan.Covers.Count,"cover option did not update");
@@ -49,12 +49,25 @@ public static class SyncTests {
         }),DispatcherPriority.ApplicationIdle);
         Check(!ui.ConfirmSync(plan,kind),"preview should cancel");w.Close();
     }
-    static void TestTransferReminder(Engine e,Song song,bool confirm,bool expectPreview,bool expectReminder){
+    static void TestTransferReminder(Engine e,Song song,bool confirm,bool expectPreview,bool expectReminder,Playlist playlist=null,bool chooseStrict=false){
         var ui=new AppUI(e);
         var window=ui.W;
         window.ShowInTaskbar=false;window.WindowStartupLocation=WindowStartupLocation.Manual;
         window.Left=-23000;window.Top=-23000;window.ShowActivated=false;window.Show();
-        ui.C<ListBox>("LocalList").Items.Cast<Track>().Single(track=>track.Local==song).Marked=true;
+        if(playlist==null)ui.C<ListBox>("LocalList").Items.Cast<Track>().Single(track=>track.Local==song).Marked=true;
+        else {
+            ui.SwitchPlaylist(playlist);
+            Check(ui.B("Import").IsEnabled && ui.C<TextBlock>("ImportText").Text=="导入歌单","playlist import disabled");
+            Check(!ui.B("Replace").IsEnabled && ui.SongsToSend(false).Count==0,"replace must require explicit selection");
+            Check(ui.SongsToSend(true).Select(t=>t.Name).SequenceEqual(playlist.Members),"import order");
+            var search=ui.C<TextBox>("LocalSearch");
+            search.Text=song.Name;
+            Check(!ui.B("Import").IsEnabled && ui.SongsToSend(true).Count==0,"search should not import hidden tracks");
+            var row=ui.C<ListBox>("LocalList").Items.Cast<Track>().Single();
+            row.Marked=true;
+            Check(ui.SongsToSend(true).Single()==song,"selected import included hidden songs");
+            row.Marked=false;search.Clear();
+        }
         var frame=new DispatcherFrame();
         var timer=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(30)};
         var deadline=DateTime.UtcNow.AddSeconds(12);
@@ -67,15 +80,25 @@ public static class SyncTests {
                 var title=((TextBlock)grid.Children[0]).Text;
                 var buttons=grid.Children.OfType<StackPanel>().Single().Children.OfType<Button>().ToList();
                 string choice;
-                if(title=="导入所选歌曲"){
+                if(title==(playlist==null?"导入所选歌曲":"导入歌单 · "+playlist.Members.Count+" 首")){
                     sawPreview=true;
+                    if(chooseStrict){
+                        var top=(StackPanel)((DockPanel)grid.Children[1]).Children[0];
+                        var modes=top.Children.OfType<System.Windows.Controls.Primitives.UniformGrid>().Single();
+                        var radio=modes.Children.OfType<Border>().Select(b=>(RadioButton)b.Child).ToArray();
+                        if(!modes.IsVisible || radio[0].IsChecked!=true || radio[1].IsChecked==true)failure="mode choice missing or wrong default";
+                        radio[1].IsChecked=true;
+                        dialog.UpdateLayout();
+                        Verify.Draw(grid,"strict-sync.png",(int)grid.ActualWidth+46,(int)grid.ActualHeight+35);
+                    }
                     choice=confirm?"确认导入":"取消";
                 }else if(title=="操作完成"){
                     sawReminder=true;
                     if(!buttons.Any(btn=>Equals(btn.Content,"安全弹出")))failure="safe eject option missing";
                     choice="继续使用";
                 }else{
-                    failure="unexpected dialog "+title;
+                    var detail=grid.Children.OfType<ScrollViewer>().Select(x=>x.Content as TextBlock).FirstOrDefault();
+                    failure="unexpected dialog "+title+" "+(detail==null?"":detail.Text);
                     dialog.Close();
                     frame.Continue=false;
                     return;
@@ -211,8 +234,81 @@ public static class SyncTests {
         TestTransferReminder(e,reminderSong,true,true,true);
         Check(Engine.Hash(Path.Combine(e.Root,reminderSong.Name))==reminderSong.OutputHash,"reminder interrupted import");
         TestTransferReminder(e,reminderSong,true,false,false);
+        var playlist=e.Lib.CreatePlaylist("夜跑");
+        e.Lib.AddToPlaylist(playlist,new[]{reminderSong.Name,a.Name});
+        var untouched=Directory.GetFiles(e.Root).ToDictionary(x=>x,Engine.Hash);
+        TestTransferReminder(e,a,false,true,false,playlist);
+        Check(!File.Exists(Path.Combine(e.Root,a.Name)),"cancelling playlist import wrote a file");
+        TestTransferReminder(e,a,true,true,true,playlist);
+        Check(Engine.Hash(Path.Combine(e.Root,a.Name))==a.OutputHash,"whole playlist did not import new song");
+        TestTransferReminder(e,a,true,false,false,playlist);
+        Check(untouched.All(pair=>Engine.Hash(pair.Key)==pair.Value),"playlist import changed unrelated files");
+        e.Lib.MoveInPlaylist(playlist,a.Name,-1);
+        TestTransferReminder(e,a,false,true,false,playlist,true);
+        TestTransferReminder(e,a,true,true,true,playlist,true);
+        TestTransferReminder(e,a,true,false,false,playlist);
+        Check(untouched.All(pair=>Engine.Hash(pair.Key)==pair.Value),"reorder changed unrelated files");
+        TestOrderModes();
+        Console.WriteLine("Confirmed playlist import, cancellation, selected subset, repeat sync and unrelated tracks OK.");
         Console.WriteLine("Safe eject reminder appears after transfer, with no prompt after cancellation or a no-op.");
         Console.WriteLine("Opt-in artwork, changed metadata, recovery of missing songs, cancel, local deletion race and unrelated file checks OK.");
+    }
+    static void TestOrderModes(){
+        var folder=Path.Combine(path,"sequence");
+        var root=Directory.CreateDirectory(Path.Combine(folder,"device")).FullName;
+        var e=new Engine(Path.Combine(folder,"state"),Path.Combine(folder,"music"),Verify.Tools,root);
+        var dev=new Device(e);
+        Song a=Make(e,"Z-第一首","first"), b=Make(e,"A-第二首","second"), c=Make(e,"B-第三首","third");
+        var original=new List<Song>{b,c};
+        var playlist=new List<Song>{a,b,c};
+        var extra=Path.Combine(root,"未选中.mp3");
+        File.WriteAllText(extra,"do not touch");
+        using(var plan=dev.Prepare(new List<DeviceSong>(),original,false,none,step)){
+            Check(!plan.OfferOrderChoice && plan.Writes.SequenceEqual(original),"new songs must follow list");
+            dev.Commit(plan,none,step,Identify);
+        }
+        Func<List<DeviceSong>> selected=()=>dev.Scan().Where(t=>t.Path!=extra).ToList();
+        using(var plan=dev.Prepare(selected(),new List<Song>{b,c,a},false,none,step)){
+            Check(!plan.OfferOrderChoice && plan.Writes.Single()==a,"known prefix should just append");
+        }
+        using(var plan=dev.Prepare(selected(),playlist,false,none,step)){
+            Check(plan.OfferOrderChoice && plan.Writes.Single()==a && plan.Kept==2,"mixed quick writes wrong");
+            plan.StrictOrder=true;
+            Check(plan.Writes.SequenceEqual(playlist) && plan.Kept==0 && plan.Receive.Count==0,"mixed strict writes wrong");
+            var cancel=new CancellationTokenSource();
+            try{
+                dev.Commit(plan,cancel.Token,(value,message)=>{if(message.Contains("校验写入"))cancel.Cancel();},Identify);
+                throw new Exception("order cancellation ignored");
+            }catch(OperationCanceledException){}
+            Check(selected().Count==2 && !File.Exists(Path.Combine(root,a.Name)) && Directory.GetFiles(root).Length==3,"cancelled strict sync changed device");
+        }
+        using(var plan=dev.Prepare(selected(),playlist,false,none,step)){
+            plan.StrictOrder=true;
+            var order=new List<string>();
+            dev.Commit(plan,none,(value,message)=>{
+                if(!message.StartsWith("校验写入"))return;
+                string part=Directory.GetFiles(root,".qt-*-"+(order.Count+1)+".part").Single();
+                order.Add(playlist.Single(t=>t.OutputHash==Engine.Hash(part)).Name);
+            },Identify);
+            Check(order.SequenceEqual(playlist.Select(t=>t.Name)) && plan.Written==3,"copy sequence");
+        }
+        dev=new Device(e);
+        using(var plan=dev.Prepare(selected(),playlist,false,none,step)){
+            Check(!plan.OfferOrderChoice && plan.NothingToDo,"order did not persist");
+            RequireNoRead(plan);
+        }
+        dev.ResetVerification();
+        using(var plan=dev.Prepare(selected(),playlist,false,none,step)){
+            Check(plan.OfferOrderChoice && plan.NothingToDo,"unrecorded order should offer strict without forcing writes");
+        }
+        using(var plan=dev.Prepare(selected(),new List<Song>{c,a},false,none,step)){
+            Check(plan.OfferOrderChoice && plan.Remove.Single().Name==b.Name,"replace mode changed deletion scope");
+            plan.StrictOrder=true;
+            dev.Commit(plan,none,step,Identify);
+            Check(plan.Written==2 && !File.Exists(Path.Combine(root,b.Name)) && File.Exists(b.Output),"strict replacement");
+            Check(File.ReadAllText(extra)=="do not touch" && Directory.GetFiles(root).Length==3,"unrelated track or temp files");
+        }
+        Console.WriteLine("Ordered writes, recorded prefix, cancellation, unknown order, strict replacement and incremental repeat OK.");
     }
     static void RequireNoRead(SyncPlan p){Check(p.Checked==0 && p.ReadBytes==0,"unexpected device read");}
 }

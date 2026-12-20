@@ -117,12 +117,12 @@ struct Encoder {
                          codec: codec, channels: stream["channels"] as? Int ?? 2, coverIndex: coverIndex)
     }
 
-    func convert(_ input: URL, to output: URL, gain: Int, rate: Int) throws -> MediaInfo {
+    func convert(_ input: URL, to output: URL, gain: Int, rate: Int, knownGain: Int? = nil) throws -> MediaInfo {
         guard (0...48).contains(gain) && [128, 192, 256, 320].contains(rate) else {
             throw MusicError("请选择有效的降幅和码率。")
         }
         let before = try probe(input)
-        let baseline = before.gain ?? 0
+        let baseline = before.gain ?? knownGain ?? 0
         guard gain >= baseline else { throw MusicError("这首歌已降低 \(baseline) dB。要减小降幅，请添加未处理的原曲。") }
         var command = ["-hide_banner", "-nostdin", "-v", "error", "-n", "-i", input.path, "-map", "0:a:0"]
         if let cover = before.coverIndex {
@@ -149,6 +149,12 @@ struct Encoder {
     }
 }
 
+struct OriginalCopy: Codable {
+    var name: String
+    let hash: String
+    let gain: Int
+}
+
 struct Song: Codable, Identifiable {
     var id = UUID()
     var name: String
@@ -159,6 +165,7 @@ struct Song: Codable, Identifiable {
     var gain: Int?
     var rate: Int
     var seconds: Double
+    var original: OriginalCopy? = nil
     var title: String { (name as NSString).deletingPathExtension }
     func includes(_ hash: String) -> Bool {
         hash == outputHash || olderHashes.contains(hash)
@@ -173,6 +180,76 @@ struct Warehouse {
     }
     var backup: URL { index.appendingPathExtension("bak") }
     func url(_ song: Song) -> URL { folder.appendingPathComponent(song.name) }
+
+    var originals: URL { folder.deletingLastPathComponent().appendingPathComponent("原曲备份库", isDirectory: true) }
+    func originalURL(_ copy: OriginalCopy) -> URL {
+        let parent = copy.gain == 0 ? originals : originals.appendingPathComponent("已降幅副本", isDirectory: true)
+        return parent.appendingPathComponent((copy.name as NSString).lastPathComponent)
+    }
+
+    func preserve(_ input: URL, hash: String, gain: Int) throws -> OriginalCopy {
+        var copy = OriginalCopy(name: input.lastPathComponent, hash: hash, gain: gain)
+        var target = originalURL(copy)
+        let parent = target.deletingLastPathComponent()
+        try fm.createDirectory(at: parent, withIntermediateDirectories: true)
+        if regularFile(target) {
+            if try digest(target) == hash { return copy }
+            let stem = input.deletingPathExtension().lastPathComponent.prefix(50)
+            copy.name = "\(stem) [\(hash.prefix(8))].\(input.pathExtension)"
+            target = originalURL(copy)
+            if regularFile(target), try digest(target) == hash { return copy }
+        }
+        let part = parent.appendingPathComponent(".qingting-\(UUID().uuidString).part")
+        defer { try? fm.removeItem(at: part) }
+        try fm.copyItem(at: input, to: part)
+        guard try digest(part) == hash else { throw MusicError("备份校验失败，已停止更新。") }
+        try fm.moveItem(at: part, to: target)
+        return copy
+    }
+
+    func verifiedCopy(_ song: Song, previous: Int) throws -> OriginalCopy {
+        if let copy = song.original, regularFile(originalURL(copy)) {
+            guard try digest(originalURL(copy)) == copy.hash else { throw MusicError("原曲备份已改变，请重新关联。") }
+            return copy
+        }
+        if let path = song.source, regularFile(URL(fileURLWithPath: path)) {
+            let source = URL(fileURLWithPath: path)
+            guard try digest(source) == song.sourceHash else { throw MusicError("原曲已改变，请重新关联。") }
+            let baseline = try encoder.probe(source).gain ?? 0
+            return try preserve(source, hash: song.sourceHash, gain: baseline)
+        }
+        guard song.original == nil else { throw MusicError("原曲备份已移动，请先重新匹配。") }
+        return try preserve(url(song), hash: song.outputHash, gain: previous)
+    }
+
+    func matchOriginals(_ library: [Song], fill: Bool, progress: (Double, String) -> Void) throws -> [Song] {
+        try fm.createDirectory(at: originals, withIntermediateDirectories: true)
+        let files = try fm.contentsOfDirectory(at: originals, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
+            .filter { regularFile($0) && (supportedAudio.contains($0.pathExtension.lowercased()) || supportedVideo.contains($0.pathExtension.lowercased())) }
+        var found: [String: URL] = [:]
+        let total = Double(max(1, files.count + library.count))
+        for (n, file) in files.enumerated() {
+            progress(Double(n) / total, file.lastPathComponent)
+            found[try digest(file)] = file
+        }
+        var next = library
+        for (i, song) in library.enumerated() {
+            progress(Double(files.count + i) / total, song.title)
+            if let copy = song.original, copy.gain == 0, let file = found[copy.hash] {
+                next[i].original?.name = file.lastPathComponent
+                continue
+            }
+            let hashes = [song.sourceHash] + song.olderHashes
+            if let hash = hashes.first(where: { found[$0] != nil }), let file = found[hash],
+               !(hash == song.outputHash && (song.gain ?? 0) > 0), (try encoder.probe(file).gain ?? 0) == 0 {
+                next[i].original = OriginalCopy(name: file.lastPathComponent, hash: hash, gain: 0)
+            } else if fill, let path = song.source, regularFile(URL(fileURLWithPath: path)) {
+                next[i].original = try verifiedCopy(song, previous: song.gain ?? 0)
+            }
+        }
+        try save(next)
+        return next
+    }
 
     func create() throws {
         try fm.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -231,7 +308,7 @@ struct Warehouse {
         try create()
         let hash = try digest(input)
         if try stored(hash, songs) != nil { return false }
-        if !fromDevice, let existing = songs.first(where: { $0.sourceHash == hash }),
+        if !fromDevice, let existing = songs.first(where: { $0.sourceHash == hash || $0.original?.hash == hash }),
            regularFile(url(existing)), try digest(url(existing)) == existing.outputHash { return false }
         let info = try encoder.probe(input)
         let name = uniqueName(input, songs)
@@ -249,28 +326,40 @@ struct Warehouse {
         }
         let newHash = try digest(temporary)
         try syncFile(temporary)
+        let unconfirmed = fromDevice && keepDeviceLevel && info.codec == "mp3" && info.gain == nil
+        let copy: OriginalCopy?
+        if unconfirmed { copy = nil }
+        else { copy = try preserve(input, hash: hash, gain: info.gain ?? 0) }
         try fm.moveItem(at: temporary, to: destination)
         songs.insert(Song(name: name, source: fromDevice ? nil : input.path, sourceHash: hash,
                           outputHash: newHash, olderHashes: fromDevice && hash != newHash ? [hash] : [],
-                          gain: result.gain, rate: result.rate, seconds: result.seconds), at: 0)
+                          gain: result.gain, rate: result.rate, seconds: result.seconds, original: copy), at: 0)
         try save(songs)
         return true
     }
 
-    func recode(_ song: Song, songs: inout [Song], gain: Int, rate: Int) throws {
+    func recode(_ song: Song, songs: inout [Song], gain: Int, rate: Int, prior: Int? = nil) throws {
         let output = url(song)
-        guard song.gain != nil || song.source != nil else {
+        guard let previous = song.gain ?? prior, (0...48).contains(previous) else {
             throw MusicError("无法确认「\(song.title)」以前的降幅。请添加可确认音量的原曲。")
         }
         guard let index = songs.firstIndex(where: { $0.id == song.id }),
               try digest(output) == song.outputHash else { throw MusicError("仓库副本已改变，请刷新。") }
-        let source = song.source.map { URL(fileURLWithPath: $0) } ?? output
-        guard try digest(source) == (song.source == nil ? song.outputHash : song.sourceHash) else {
-            throw MusicError("原曲已改变，请重新添加原曲。")
+        if gain == previous && rate == song.rate {
+            if song.gain == nil {
+                guard try encoder.probe(output).codec == "mp3" else { throw MusicError("未找到 MP3 音轨。") }
+                songs[index].original = try verifiedCopy(song, previous: previous)
+                songs[index].gain = previous
+                try save(songs)
+            }
+            return
         }
+        let copy = try verifiedCopy(song, previous: previous)
+        let source = originalURL(copy)
         let temporary = folder.appendingPathComponent(".qingting-\(UUID().uuidString).part")
         defer { try? fm.removeItem(at: temporary) }
-        let info = try encoder.convert(source, to: temporary, gain: gain, rate: rate)
+        let info = try encoder.convert(source, to: temporary, gain: gain, rate: rate,
+                                       knownGain: copy.gain)
         let hash = try digest(temporary)
         try syncFile(temporary)
         guard try digest(output) == song.outputHash else { throw MusicError("仓库副本已改变，已停止更新。") }
@@ -279,6 +368,7 @@ struct Warehouse {
             songs[index].olderHashes.append(song.outputHash)
         }
         songs[index].outputHash = hash
+        songs[index].original = copy
         songs[index].gain = info.gain
         songs[index].rate = info.rate
         songs[index].seconds = info.seconds

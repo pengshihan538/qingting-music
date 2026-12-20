@@ -10,9 +10,9 @@ arch="$(uname -m)"
 target="$arch-apple-macos13.0"
 
 xcrun swiftc -parse-as-library -target "$target" -O \
-  "$here/Sources/Media.swift" "$here/Sources/Storage.swift" "$here/Tests/Smoke.swift" \
+  "$here/Sources/Media.swift" "$here/Sources/Storage.swift" "$here/Sources/Playlists.swift" "$here/Tests/Smoke.swift" \
   -o "$output/QingTingTests"
 "$output/QingTingTests" "$codec" "$here/AppIcon.png"
 xcrun swiftc -parse-as-library -target "$target" -O \
-  "$here/Sources/Media.swift" "$here/Sources/Storage.swift" "$here/Sources/Interface.swift" \
+  "$here/Sources/Media.swift" "$here/Sources/Storage.swift" "$here/Sources/Playlists.swift" "$here/Sources/Interface.swift" \
   -o "$output/QingTing"

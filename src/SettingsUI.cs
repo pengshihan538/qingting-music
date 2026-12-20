@@ -84,7 +84,8 @@ public partial class AppUI {
                 var t=(Target)choices.SelectedItem;
                 if(t==null)return;
                 string folder=Path.Combine(edit.MusicHome,"音乐仓库");
-                if(Disk.Inside(edit.SourceFolder,folder))throw new IOException("请选择仓库之外的原曲目录。");
+                if(Disk.Inside(edit.SourceFolder,folder) || Disk.Inside(edit.SourceFolder,Path.Combine(edit.MusicHome,"原曲备份库")))
+                    throw new IOException("请选择音乐仓库和原曲备份库以外的原曲目录。");
                 if(!String.IsNullOrEmpty(t.Id) && !String.IsNullOrEmpty(t.Root)){
                     var found=edit.Targets().Where(x=>x.Id==t.Id).ToArray();
                     if(found.Length!=1 || found[0].Root!=t.Root)throw new IOException("设备已变化或无法唯一识别，请刷新后重新选择。");
@@ -108,25 +109,9 @@ public partial class AppUI {
         Stop();remoteArt.Cancel();localArt.Cancel();
         bool same=next==eng;
         eng=next;device=null;remote.Clear();Box("DeviceSearch").Clear();Show("DeviceSearchBox",false);
-        if(!same){local.Clear();Box("LocalSearch").Clear();SetGain(eng.Lib.Gain);SetRate(eng.Lib.Rate);}
+        if(!same){currentPlaylist=null;local.Clear();scope.Clear();Box("LocalSearch").Clear();SetGain(eng.Lib.Gain);SetRate(eng.Lib.Rate);}
         DescribeSettings();BuildLocal(null);SetStatus("设置已保存   ·   当前仓库 "+local.Count+" 首");
         RefreshDevice(false);
-    }
-    bool ResolveUnknown(Song s){
-        if(s.Gain>=0)return false;
-        int result=-2;
-        W.Dispatcher.Invoke(new Action(delegate{result=Identify(s.Name);}));
-        if(result==-2)throw new OperationCanceledException();
-        if(!File.Exists(s.Output) || Engine.Hash(s.Output)!=s.OutputHash)
-            throw new IOException("仓库文件已改变，请重新核对。");
-        if(result>=0){
-            string log=Engine.Run(Path.Combine(eng.Tools,"ffmpeg.exe"),"-nostdin -hide_banner -xerror -i \""+s.Output+"\" -map 0:a:0 -f null -",active.Token);
-            if(!System.Text.RegularExpressions.Regex.IsMatch(log,@"Audio: mp3"))throw new IOException("没有有效的 MP3 音轨。");
-            s.Gain=s.BaseGain=result;eng.Lib.Known[s.OutputHash]=result;
-            return true;
-        }
-        s.BaseGain=0;
-        return false;
     }
 }
 }

@@ -103,6 +103,26 @@ struct TransferPlan: Identifiable {
     var kept = 0
     var names: Set<String> = []
     var hasWork: Bool { !writes.isEmpty || !retire.isEmpty || !receive.isEmpty }
+    var offerOrderChoice = false
+    var wanted: [Song] = []
+    var retained: [VerifiedDeviceSong] = []
+    var bytes: [UUID: Int64] = [:]
+
+    var ordered: TransferPlan {
+        guard offerOrderChoice else { return self }
+        var next = self
+        next.retire += retained
+        next.writes = wanted
+        next.kept = 0
+        next.offerOrderChoice = false
+        return next
+    }
+
+    func volume(_ songs: [Song]) -> String {
+        guard !songs.isEmpty else { return "无需写入" }
+        let total = songs.reduce(Int64(0)) { $0 + (bytes[$1.id] ?? 0) }
+        return "写入 \(songs.count) 首 · " + ByteCountFormatter.string(fromByteCount: total, countStyle: .file)
+    }
 }
 
 struct TransferReceipt {
@@ -121,6 +141,7 @@ private struct Verification: Codable, Equatable {
     let modified: Date
     let created: Date
     var checksum: String = ""
+    var writeOrder: Int64?
 
     init?(_ url: URL) {
         guard let props = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey, .creationDateKey]),
@@ -164,7 +185,7 @@ struct DeviceTransfer {
     }
 
     func plan(_ kind: TransferKind, wanted: [Song], selection: Set<String>, warehouse: Warehouse,
-              library: [Song]) throws -> TransferPlan {
+              library: [Song], progress: (Double, String) -> Void = { _, _ in }) throws -> TransferPlan {
         try check(write: kind != .receive)
         let current = try list()
         let groups = Dictionary(grouping: current, by: \.id)
@@ -179,11 +200,13 @@ struct DeviceTransfer {
         result.names = Set(current.map(\.id))
         var verified = readIndex().filter { result.names.contains($0.key) }
         var toWrite = wanted
-        for file in current {
-            let desired = wantedByName[file.id]?.first
-            let touched = kind == .replace || (kind == .add && desired != nil) ||
+        let targets = current.filter { file in
+            kind == .replace || (kind == .add && wantedByName[file.id] != nil) ||
                 ((kind == .delete || kind == .receive) && selection.contains(file.id))
-            guard touched else { continue }
+        }
+        for (index, file) in targets.enumerated() {
+            progress(Double(index) / Double(targets.count), "核对 \(index + 1) / \(targets.count)    \(file.name)")
+            let desired = wantedByName[file.id]?.first
             var facts = Verification(file.url)
             let checksum: String
             if let loaded = verified[file.id], let facts, loaded.matches(facts), !loaded.checksum.isEmpty {
@@ -196,6 +219,7 @@ struct DeviceTransfer {
             let remote = VerifiedDeviceSong(file: file, checksum: checksum)
             if remote.checksum == desired?.outputHash {
                 result.kept += 1
+                result.retained.append(remote)
                 toWrite.removeAll { $0.id == desired?.id }
                 continue
             }
@@ -205,6 +229,27 @@ struct DeviceTransfer {
         }
         saveIndex(verified)
         result.writes = toWrite
+        result.wanted = wanted
+        if (kind == .add || kind == .replace) && wanted.count > 1 && result.kept > 0 {
+            // Retained songs play before new writes. Unknown order is never inferred from filenames.
+            let keptNames = Set(result.retained.map { $0.file.id })
+            var previous: Int64 = 0
+            for song in wanted.prefix(result.kept) {
+                let key = mediaKey(song.name)
+                let order = verified[key]?.writeOrder ?? 0
+                if !keptNames.contains(key) || (result.kept > 1 && order <= previous) {
+                    result.offerOrderChoice = true
+                    break
+                }
+                previous = order
+            }
+            if result.offerOrderChoice {
+                for song in wanted {
+                    let size = try warehouse.url(song).resourceValues(forKeys: [.fileSizeKey]).fileSize
+                    result.bytes[song.id] = Int64(size ?? 0)
+                }
+            }
+        }
         return result
     }
 
@@ -227,14 +272,25 @@ struct DeviceTransfer {
     }
 
     func commit(_ plan: TransferPlan, warehouse: Warehouse, library: inout [Song], gain: Int,
-                rate: Int, keepDeviceLevel: Bool) throws -> TransferReceipt {
+                rate: Int, keepDeviceLevel: Bool,
+                progress: (Double, String) -> Void = { _, _ in }) throws -> TransferReceipt {
         guard plan.disk == disk else { throw MusicError("设备已改变，请重新核对。") }
         try check(write: plan.kind != .receive)
         if plan.kind == .replace {
             guard Set(try list().map(\.id)) == plan.names else { throw MusicError("设备列表已改变，请重新核对。") }
         }
         var receipt = TransferReceipt()
+        let replaced = Set(plan.writes.map { mediaKey($0.name) })
+        let removals = plan.retire.filter { !replaced.contains($0.file.id) }
+        // Use separate weights for local checks, device reads and verified writes.
+        let units = plan.receive.count * 4 + plan.writes.count * 6 + plan.retire.count * 2 + removals.count * 2
+        var done = 0
+        func step(_ label: String, _ cost: Int) {
+            progress(Double(done) / Double(max(units, 1)), label)
+            done += cost
+        }
         for item in plan.receive {
+            step("收回    \(item.file.name)", 4)
             try check()
             guard try digest(item.file.url) == item.checksum else { throw MusicError("设备歌曲已改变，请重新核对。") }
             if try warehouse.add(item.file.url, songs: &library, gain: gain, rate: rate,
@@ -245,9 +301,11 @@ struct DeviceTransfer {
         guard plan.kind != .receive else { return receipt }
         try recover()
         for song in plan.writes {
+            step("核对仓库    \(song.name)", 1)
             guard try digest(warehouse.url(song)) == song.outputHash else { throw MusicError("仓库歌曲已改变，请重新核对。") }
         }
         for item in plan.retire {
+            step("核对原文件    \(item.file.name)", 2)
             try check()
             guard try digest(item.file.url) == item.checksum,
                   try warehouse.stored(item.checksum, library) != nil else {
@@ -256,9 +314,10 @@ struct DeviceTransfer {
         }
         try fm.createDirectory(at: state, withIntermediateDirectories: true)
         var verified = readIndex()
+        var sequence = verified.values.compactMap(\.writeOrder).max() ?? 0
         let oldByName = Dictionary(uniqueKeysWithValues: plan.retire.map { ($0.file.id, $0) })
-        let replaced = Set(plan.writes.map { mediaKey($0.name) })
         for song in plan.writes {
+            step("写入 \(receipt.written + 1) / \(plan.writes.count)    \(song.name)", 3)
             try check(write: true)
             let newURL = disk.root.appendingPathComponent(song.name)
             let old = oldByName[mediaKey(song.name)]
@@ -269,7 +328,11 @@ struct DeviceTransfer {
             try JSONEncoder().encode(record).write(to: journal, options: .atomic)
             do {
                 try fm.copyItem(at: warehouse.url(song), to: part)
+                // copyItem preserves the source dates. The player needs device write times.
+                let now = Date()
+                try fm.setAttributes([.creationDate: now, .modificationDate: now], ofItemAtPath: part.path)
                 try syncFile(part)
+                step("校验写入    \(song.name)", 2)
                 guard try digest(part) == song.outputHash else { throw MusicError("设备写入校验失败。") }
                 try check(write: true)
                 if let old {
@@ -283,8 +346,10 @@ struct DeviceTransfer {
                     try fm.moveItem(at: part, to: destination)
                 }
                 try fm.removeItem(at: journal)
-                var facts = Verification(destination)
+                var facts = Verification(URL(fileURLWithPath: destination.path))
                 facts?.checksum = song.outputHash
+                sequence += 1
+                facts?.writeOrder = sequence
                 verified[mediaKey(song.name)] = facts
                 saveIndex(verified)
                 receipt.written += 1
@@ -293,7 +358,8 @@ struct DeviceTransfer {
                 throw error
             }
         }
-        for item in plan.retire where !replaced.contains(item.file.id) {
+        for item in removals {
+            step("整理曲目    \(item.file.name)", 2)
             try check(write: true)
             guard try digest(item.file.url) == item.checksum,
                   try warehouse.stored(item.checksum, library) != nil else {

@@ -19,8 +19,8 @@ using Microsoft.Win32;
 using VB=Microsoft.VisualBasic.FileIO;
 [assembly: AssemblyTitle("轻听")]
 [assembly: AssemblyDescription("随身音乐管理")]
-[assembly: AssemblyVersion("2.1.1.0")]
-[assembly: AssemblyFileVersion("2.1.1.0")]
+[assembly: AssemblyVersion("2.5.0.0")]
+[assembly: AssemblyFileVersion("2.5.0.0")]
 namespace QingTing {
 public class Track : INotifyPropertyChanged {
     public Song Local; public DeviceSong Remote;
@@ -32,7 +32,10 @@ public class Track : INotifyPropertyChanged {
     public BitmapSource Cover {get{return artwork;}set{artwork=value;Notify("Cover");}}
     public string Path {get{return Local!=null ? Local.Output : Remote.Path;}}
     public string Name {get{return Local!=null ? Local.Name : Remote.Name;}}
-    bool check, playing;
+    bool check, playing, liked;
+    public bool CanLike {get{return Local!=null && !PickerRow;}}
+    public bool PickerRow {get;set;}
+    public bool Liked {get{return liked;}set{if(liked!=value){liked=value;Notify("Liked");}}}
     public event PropertyChangedEventHandler PropertyChanged;
     public Action Changed;
     void Notify(string key) {if(PropertyChanged!=null) PropertyChanged(this,new PropertyChangedEventArgs(key));}
@@ -90,12 +93,14 @@ public partial class AppUI {
         W.SizeChanged+=delegate{
             C<Viewbox>("CoverArt").Width=W.ActualWidth<1005?122:W.ActualWidth<1070?150:183;
             C<Viewbox>("Headphones").Height=W.ActualHeight<695?60:108;
+            ArrangePlaylists();
         };
         W.Closing+=delegate(object sender,CancelEventArgs a){
             if(busy) {a.Cancel=true;SetStatus("任务正在进行，完成后可关闭。也可以先取消任务。");return;}
             closed=true;localArt.Cancel();remoteArt.Cancel();if(timer!=null)timer.Stop();Stop();eng.Save();
         };
         DescribeSettings();Click("SelectDrive",Configure);Click("Settings",Configure);
+        Click("Originals",ShowOriginals);
         Click("AddFiles",Choose); Click("AddFolder",ChooseFolder);Click("Cloud",Cloud);
         Click("OpenLocal",delegate{Directory.CreateDirectory(eng.Converted);Process.Start(new ProcessStartInfo(eng.Converted){UseShellExecute=true});});
         Click("ReloadLocal",delegate{Work(ct=>{eng.SyncWarehouse(true);return "音乐仓库已刷新";},false,null);});
@@ -104,8 +109,9 @@ public partial class AppUI {
         Click("Recode",Recode);Click("LocalDelete",Forget);
         Click("Import",delegate{Transfer("import");}); Click("Replace",delegate{Transfer("replace");});
         Click("Backup",delegate{Transfer("receive");}); Click("Delete",delegate{Transfer("delete");});
-        B("Cancel").Click+=delegate{if(active!=null) {active.Cancel(); B("Cancel").IsEnabled=false; SetStatus("正在停止，请保持设备连接…");}};
+        SetupWait();
         B("StopPlay").Click+=delegate{Stop();};
+        WirePlaylists();
         Click("Less",delegate{SetGain(eng.Lib.Gain-1);});
         Click("More",delegate{SetGain(eng.Lib.Gain+1);});
         Click("Reset",delegate{SetGain(24);SetRate(320);});
@@ -132,7 +138,10 @@ public partial class AppUI {
             var list=C<ListBox>(left?"LocalList":"DeviceList");
             list.AddHandler(ButtonBase.ClickEvent,new RoutedEventHandler(delegate(object o,RoutedEventArgs e){
                 var btn=e.OriginalSource as Button;
-                if(btn!=null && (string)btn.Tag=="Play" && !busy) Play(btn.DataContext as Track);
+                if(btn==null || busy)return;
+                var track=btn.DataContext as Track;
+                if((string)btn.Tag=="Play") Play(track);
+                if(left && (string)btn.Tag=="Like" && track!=null)ToggleFavorite(track);
             }));
             list.PreviewMouseLeftButtonDown+=delegate(object o,MouseButtonEventArgs e) {
                 if(busy)return;
@@ -141,7 +150,10 @@ public partial class AppUI {
                     if(src is ButtonBase) return;
                     if(src is ListBoxItem) {
                         var item=((ListBoxItem)src).DataContext as Track;
-                        if(item!=null){item.Marked=!item.Marked;e.Handled=true;}
+                        if(item!=null){
+                            if(left)BeginRowGesture(item,e);else item.Marked=!item.Marked;
+                            e.Handled=true;
+                        }
                         return;
                     }
                     src=VisualTreeHelper.GetParent(src);
@@ -164,18 +176,20 @@ public partial class AppUI {
             if(!busy && e.Data.GetDataPresent(DataFormats.FileDrop)) Add((string[])e.Data.GetData(DataFormats.FileDrop));
         };
         W.PreviewKeyDown+=delegate(object o,KeyEventArgs e){
+            if(e.Key==Key.Escape && pressedRow!=null){CancelRowGesture();e.Handled=true;return;}
             if(e.Key==Key.Escape) {Show("DragMask",false); Stop(); Box("DeviceSearch").Clear();Show("DeviceSearchBox",false);}
             if(e.Key==Key.F5 && !busy) {eng.SyncWarehouse();BuildLocal(null);RefreshDevice(true);}
         };
-        player.MediaEnded+=delegate{Stop();};
+        player.MediaEnded+=delegate{PlayAt(queueIndex+1);};
         player.MediaFailed+=delegate{Stop();SetStatus("试听失败，请检查文件或设备连接。");};
         BuildLocal(null);
         SetStatus((String.IsNullOrEmpty(eng.Notice)?"仓库共 "+local.Count+" 首":eng.Notice)+"   ·   新添加的歌曲将降低 "+eng.Lib.Gain+" dB");
-        if(local.Any(t=>t.Local.Gain<0))SetStatus("有 "+local.Count(t=>t.Local.Gain<0)+" 首歌缺少降幅记录，选中后点「重新转换」确认");
+        if(local.Any(t=>t.Local.Gain<0))SetStatus("有 "+local.Count(t=>t.Local.Gain<0)+" 首歌缺少降幅记录，选中后点「调整降幅」确认");
         RefreshDevice(false);
         timer=new DispatcherTimer{Interval=TimeSpan.FromSeconds(3)};
         timer.Tick+=delegate{
             if(busy || modal || closed)return;
+            if(playing==null && CheckOriginals())return;
             try{
                 if(device!=null){device.Check();return;}
                 eng.ResolveDevice();
@@ -188,18 +202,19 @@ public partial class AppUI {
     void SetGain(int value){
         value=Math.Max(0,Math.Min(48,value));eng.Lib.Gain=value;
         C<Slider>("Gain").Value=value;Box("GainText").Text=value.ToString();
-        if(timer!=null && !busy) SetStatus("新添加的歌曲将降低 "+value+" dB   ·   已入库歌曲可勾选后重新转换");
+        if(timer!=null && !busy) SetStatus("新添加的歌曲将降低 "+value+" dB   ·   已入库歌曲可勾选后调整降幅");
     }
     void SetRate(int value){eng.Lib.Rate=value;T("RateLabel").Text=value+" kbps";}
     void SetStatus(string value){lastStatus=value;T("Status").Text=value;T("Status").ToolTip=value;}
-    void Stop(){player.Close();if(playing!=null)playing.Playing=false;playing=null;Show("StopPlay",false);T("Status").Text=lastStatus;}
+    void Stop(){
+        player.Close();if(playing!=null)playing.Playing=false;playing=null;
+        queue.Clear();queueIndex=-1;Show("Transport",false);T("Status").Text=lastStatus;
+    }
     void Play(Track item){
         if(item==null)return;
-        bool same=playing==item; Stop(); if(same)return;
-        if(!File.Exists(item.Path)){SetStatus("文件不可用，请刷新列表。");return;}
-        playing=item;playing.Playing=true;Show("StopPlay",true);
-        T("Status").Text="正在试听   ·   "+item.Name;
-        player.Open(new Uri(item.Path));player.Play();
+        if(playing==item){Stop();return;}
+        if(currentPlaylist!=null && lv.Contains(item))StartQueue(lv.SkipWhile(t=>t!=item));
+        else StartQueue(new[]{item});
     }
     async void LoadCover(Track track,Song match,CancellationToken token){
         string source=match==null?track.Path:match.Output;
@@ -208,10 +223,13 @@ public partial class AppUI {
         if(!token.IsCancellationRequested && !closed)await W.Dispatcher.InvokeAsync(new Action(delegate{track.Cover=cover;}));
     }
     void BuildLocal(IEnumerable<string> selection) {
+        if(playing!=null && playing.Local!=null)Stop();
+        if(!eng.Lib.Playlists.Contains(currentPlaylist))currentPlaylist=null;
         var selected=new HashSet<string>(selection??local.Where(x=>x.Marked).Select(x=>x.Name),StringComparer.OrdinalIgnoreCase);
         local=eng.Lib.Songs.Where(s=>!String.IsNullOrEmpty(s.Output)).Select((s,i)=>new Track(s,null,i){Marked=selected.Contains(s.Name),Changed=Update}).ToList();
         localArt.Cancel();localArt=new CancellationTokenSource();
         foreach(var row in local) LoadCover(row,row.Local,localArt.Token);
+        RefreshPlaylists();
         Filter(true);
     }
     public void RefreshDevice(bool explicitRefresh) {
@@ -253,10 +271,13 @@ public partial class AppUI {
     }
     void Filter(bool left){
         string key=Box(left?"LocalSearch":"DeviceSearch").Text.Trim();
-        var rows=(left?local:remote).Where(x=>x.Name.IndexOf(key,StringComparison.OrdinalIgnoreCase)>=0).ToList();
+        var rows=(left?scope:remote).Where(x=>x.Name.IndexOf(key,StringComparison.OrdinalIgnoreCase)>=0).ToList();
         if(left) {
-            lv=rows; Show("LocalHint",key=="");Show("EmptyLocal",lv.Count==0);T("LocalCount").Text=local.Count.ToString();
-            T("NoLocal").Text=local.Count==0?"拖入歌曲，开始建立音乐仓库":"没有匹配的歌曲";
+            lv=rows; Show("LocalHint",key=="");Show("EmptyLocal",lv.Count==0);T("LocalCount").Text=scope.Count.ToString();
+            Show("EmptyPick",currentPlaylist!=null && key=="" && local.Count>0);
+            T("NoLocal").Text=key!=""?"没有匹配的歌曲":local.Count==0?"拖入歌曲，开始建立音乐仓库":
+                currentPlaylist==Favorites?"在歌曲旁点爱心，收藏喜欢的音乐":"歌单里还没有歌曲";
+            T("PlayAllText").Text=key==""?"播放全部":"播放结果";
         } else {
             rv=rows;Show("EmptyDevice",rv.Count==0);
             T("EmptyTitle").Text=device==null?(eng.Options!=null && String.IsNullOrEmpty(eng.Options.TargetId)?"选择音乐设备":"等待连接设备"):(remote.Count==0?"设备里还没有歌曲":"没有匹配的歌曲");
@@ -266,39 +287,40 @@ public partial class AppUI {
     }
     void Update(){
         if(group)return;
-        int n=local.Count(x=>x.Marked),m=remote.Count(x=>x.Marked);
+        int n=scope.Count(x=>x.Marked),m=remote.Count(x=>x.Marked);
         T("LocalSelected").Text="已选 "+n+" 首";T("DeviceSelected").Text="已选 "+m+" 首";
         foreach(bool l in new[]{true,false}){
             var rows=l?lv:rv;int count=rows.Count(x=>x.Marked);
             var box=Check(l?"LocalAll":"DeviceAll");box.IsEnabled=!busy && rows.Count>0;
             box.IsChecked=count==0?(bool?)false:(count==rows.Count?(bool?)true:null);
         }
-        foreach(string b in new[]{"LocalDelete","Recode"})B(b).IsEnabled=!busy && n>0;
+        B("LocalDelete").IsEnabled=!busy && currentPlaylist==null && n>0;
+        foreach(string b in new[]{"Recode","AddToPlaylist","RemoveFromPlaylist"})B(b).IsEnabled=!busy && n>0;
+        B("PlayAll").IsEnabled=!busy && lv.Count>0;
         bool canWrite=device!=null && device.CanWrite;
-        foreach(string b in new[]{"Import","Replace"})B(b).IsEnabled=!busy && canWrite && n>0;
+        bool whole=CanImportPlaylist && n==0;
+        B("Import").IsEnabled=!busy && canWrite && (n>0 || whole);
+        B("Replace").IsEnabled=!busy && canWrite && n>0;
         B("Delete").IsEnabled=!busy && canWrite && m>0;
         B("Backup").IsEnabled=!busy && device!=null && m>0;
         B("EjectDevice").IsEnabled=!busy && device!=null;
         B("DeviceSearchButton").IsEnabled=!busy && device!=null;
-        T("ImportText").Text=n>0?"导入所选 ("+n+")":"导入所选";
+        T("ImportText").Text=n>0?"导入所选 ("+n+")":whole?"导入歌单":"导入所选";
+        B("Import").ToolTip=whole?"导入歌单中的 "+scope.Count+" 首，保留设备上其他歌曲":"将勾选的歌曲导入设备，保留其他歌曲";
     }
     void Working(bool on) {
-        busy=on; if(on)Stop();
+        B("Originals").IsEnabled=!on;
+        busy=on; if(on){CancelRowGesture();Stop();}
         foreach(string n in new[]{"AddFiles","AddFolder","Cloud","Gain","GainText","Less","More","Rate","Reset","Refresh","ReloadLocal","Settings","SelectDrive","LocalList","DeviceList","LocalSearch","DeviceSearch","Help"}) C<FrameworkElement>(n).IsEnabled=!on;
+        foreach(string name in new[]{"PlaylistRail","PlaylistChooser","NewCompactButton","PlaylistMore","PickSongs","EmptyPick"})C<FrameworkElement>(name).IsEnabled=!on;
         Show("Progress",on);Show("Cancel",on);Show("BottomHint",!on);
         B("Cancel").IsEnabled=true;C<ProgressBar>("Progress").Value=0;
         Update();
     }
-    void Progress(double value,string note) {
-        W.Dispatcher.BeginInvoke(new Action(delegate{
-            if(busy && active!=null && !active.IsCancellationRequested){
-                C<ProgressBar>("Progress").Value=Math.Min(1,Math.Max(0,value));SetStatus(note);
-            }
-        }),DispatcherPriority.Normal);
-    }
-    async void Work(Func<CancellationToken,string> job,bool refresh,Func<IEnumerable<string>> after,Action<string> onSuccess=null) {
+    async void Work(Func<CancellationToken,string> job,bool refresh,Func<IEnumerable<string>> after,Action<string> onSuccess=null,string caption=null) {
         if(busy)return;
         active=new CancellationTokenSource();Working(true);
+        compactWait=false;BeginWait(caption??"");
         string status="",error=null;
         bool succeeded=false;
         try {
@@ -308,11 +330,12 @@ public partial class AppUI {
         catch(OperationCanceledException){status="操作已取消，已完成的入库文件仍在音乐仓库。";}
         catch(Exception ex){status="本次操作未完成";error=ex.Message;}
         finally{
-            active.Dispose();active=null;
+            EndWait();active.Dispose();active=null;
             eng.Lib.Songs.RemoveAll(s=>String.IsNullOrEmpty(s.Output));
             try{eng.Save();}catch(Exception e){error=e.Message;}
-            if(after!=null)Box("LocalSearch").Clear();
-            BuildLocal(after==null?null:after());
+            var selection=after==null?null:after();
+            if(selection!=null && selection.Any()){currentPlaylist=null;Box("LocalSearch").Clear();}
+            BuildLocal(selection);
             if(refresh)RefreshDevice(false);Working(false);SetStatus(status);
         }
         if(error!=null)Prompt("未完成操作",error,"知道了",false,false);
@@ -352,7 +375,8 @@ public partial class AppUI {
         int gain=eng.Lib.Gain,rate=eng.Lib.Rate;
         SetStatus("正在读取音乐文件…");
         Work(ct=>{
-            var files=inputs.SelectMany(Expand).Where(f=>!f.EndsWith(".lrc",StringComparison.OrdinalIgnoreCase)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            var files=inputs.SelectMany(p=>File.Exists(p)?new[]{p}:Expand(p).Where(f=>!Disk.Inside(f,eng.Originals)))
+                .Where(f=>!f.EndsWith(".lrc",StringComparison.OrdinalIgnoreCase)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             if(files.Count==0)throw new IOException("未找到可转换的音频。可直接拖入文件，或从原曲目录中选择。");
             int ok=0,reused=0,idx=0;
             int ncm=files.RemoveAll(IsNcm);
@@ -360,7 +384,9 @@ public partial class AppUI {
             foreach(string file in files) {
                 ct.ThrowIfCancellationRequested();
                 string name=Path.GetFileName(file);
-                Progress((double)idx/files.Count,"正在入库  "+(++idx)+" / "+files.Count+"    "+name);
+                int position=idx++;
+                string note="第 "+idx+" / "+files.Count+" 首    "+name;
+                Progress((double)position/files.Count,note);
                 Song s=null;
                 try{
                     if(Disk.Inside(file,eng.Root)){
@@ -369,7 +395,7 @@ public partial class AppUI {
                     s=eng.Register(file);
                     if(s.Output!=null && File.Exists(s.Output) && Engine.Hash(s.Output)==s.OutputHash) {reused++;}
                     else {
-                        eng.ConvertSong(s,gain,rate,ct);
+                        eng.ConvertSong(s,gain,rate,ct,x=>Progress((position+x)/files.Count,note));
                         eng.Lib.Songs.Remove(s);eng.Lib.Songs.Insert(0,s);eng.Save();ok++;
                     }
                     if(!picked.Contains(s.Name)) picked.Add(s.Name);
@@ -382,33 +408,13 @@ public partial class AppUI {
             string msg="已入库 "+ok+" 首"+(reused>0?"   ·   已有 "+reused+" 首，已跳过重复转换":"")+(ncm>0?"   ·   另有 "+ncm+" 首 NCM 需普通音频版":"");
             if(issues.Count>0)throw new IOException(msg+"   ·   "+issues.Count+" 首未成功\n\n"+String.Join("\n\n",issues.Take(12)));
             return msg+"   ·   可以勾选歌曲导入设备";
-        },false,()=>picked);
+        },false,()=>picked,caption:"正在转换入库");
     }
-    void Recode(){
-        CommitGain();
-        var selected=local.Where(x=>x.Marked).Select(x=>x.Local).ToList();
-        int gain=eng.Lib.Gain,rate=eng.Lib.Rate;
-        string detail=selected.Any(s=>s.Gain<0)?"待确认的歌曲会先询问是否已降低音量。选择「已处理」将保留原文件，只补充记录。\n":"";
-        if(selected.Count==0 || !Prompt("重新转换 "+selected.Count+" 首歌曲",detail+"转换使用 "+gain+" dB 降幅和 "+rate+" kbps 码率。只更新仓库副本，设备里的版本保持原样。\n\n"+Names(selected.Select(x=>x.Name)),"继续",true,false))return;
-        Work(ct=>{
-            int i=0;var errors=new List<string>();
-            foreach(var s in selected){
-                ct.ThrowIfCancellationRequested();
-                Progress((double)i/selected.Count,"重新转换  "+(++i)+" / "+selected.Count+"    "+s.Name);
-                try{
-                    if(!ResolveUnknown(s))eng.ConvertSong(s,gain,rate,ct);
-                    eng.Save();
-                }
-                catch(OperationCanceledException){throw;}
-                catch(Exception e){errors.Add(s.Name+"\n"+e.Message);}
-            }
-            if(errors.Count>0)throw new IOException("未转换 "+errors.Count+" 首，其余曲目已处理。\n\n"+String.Join("\n\n",errors.Take(12)));
-            return "仓库已更新 "+i+" 首   ·   降低 "+gain+" dB";
-        },false,null);
-    }
+    void Recode(){AdjustSelected(scope.Where(x=>x.Marked).Select(x=>x.Local).ToList());}
     void Forget(){
+        if(currentPlaylist!=null)return;
         var chosen=local.Where(x=>x.Marked).Select(x=>x.Local).ToList();
-        if(chosen.Count==0 || !Prompt("移出仓库 "+chosen.Count+" 首","将这些仓库 MP3 移到 Windows 回收站。设备上的歌曲和仓库外的原始文件将保留。\n\n"+Names(chosen.Select(s=>s.Name)),"移到回收站",true,true))return;
+        if(chosen.Count==0 || !Prompt("移出仓库 "+chosen.Count+" 首","这些 MP3 将移到 Windows 回收站，并从所有歌单里移除。设备上的歌曲和仓库外的原始文件将保留。\n\n"+Names(chosen.Select(s=>s.Name)),"移到回收站",true,true))return;
         Stop();
         foreach(var s in chosen){
             if(!String.Equals(Path.GetDirectoryName(Path.GetFullPath(s.Output)),eng.Converted,StringComparison.OrdinalIgnoreCase) || !s.Name.EndsWith(".mp3",StringComparison.OrdinalIgnoreCase))throw new IOException("仓库路径错误。");
@@ -419,32 +425,68 @@ public partial class AppUI {
     }
     string Names(IEnumerable<string> names){return String.Join("\n",names.Select(s=>"·  "+s));}
     static string Amount(long bytes) {return bytes==0?"0 B":Engine.Size(bytes);}
+    static string WriteAmount(List<Song> songs){
+        return songs.Count==0?"无需写入":"写入 "+songs.Count+" 首  ·  "+Amount(songs.Sum(s=>s.Bytes));
+    }
+    RadioButton ModeCard(string name,string title,string hint,out TextBlock amount){
+        var body=new StackPanel{Margin=new Thickness(6,0,0,0)};
+        body.Children.Add(new TextBlock{Text=title,FontSize=14,FontWeight=FontWeights.DemiBold,Foreground=BrushOf("#173B37")});
+        body.Children.Add(new TextBlock{Text=hint,FontSize=12,Foreground=BrushOf("#526D69"),Margin=new Thickness(0,3,0,6)});
+        amount=new TextBlock{FontSize=12,FontWeight=FontWeights.DemiBold,Foreground=BrushOf("#006B57")};
+        body.Children.Add(amount);
+        var radio=new RadioButton{Name=name,Content=body,GroupName="OrderMode",Cursor=Cursors.Hand,VerticalContentAlignment=VerticalAlignment.Center};
+        System.Windows.Automation.AutomationProperties.SetName(radio,title);
+        return radio;
+    }
+    Border ModeFrame(RadioButton mode){
+        var frame=new Border{CornerRadius=new CornerRadius(9),BorderThickness=new Thickness(1),Child=mode,Padding=new Thickness(13,10,8,10),Cursor=Cursors.Hand};
+        Action paint=delegate{
+            bool chosen=mode.IsChecked==true;
+            frame.Background=BrushOf(chosen?"#EAF7F2":"#FFFFFF");
+            frame.BorderBrush=BrushOf(chosen?"#008269":"#D5E4E0");
+        };
+        mode.Checked+=delegate{paint();};mode.Unchecked+=delegate{paint();};
+        frame.MouseLeftButtonUp+=delegate{mode.IsChecked=true;};
+        paint();return frame;
+    }
     public bool ConfirmSync(SyncPlan plan,string kind){
         bool inbound=kind=="receive",delete=kind=="delete",replace=kind=="replace";
-        string title=inbound?"收回到音乐仓库":delete?"从设备删除 "+plan.Remove.Count+" 首":replace?"替换设备歌单":"导入所选歌曲";
+        string title=inbound?"收回到音乐仓库":delete?"从设备删除 "+plan.Remove.Count+" 首":replace?"替换设备中的音乐":kind=="playlist"?"导入歌单 · "+plan.Wanted.Count+" 首":"导入所选歌曲";
         string intro=inbound?"只收回仓库里缺少的歌曲，设备中的歌曲保留。":
             delete?"仓库已有的歌曲直接从设备删除。缺少的先收回，确认成功后再删除。":
-            replace?"设备根目录将从 "+plan.Old.Count+" 首变为 "+plan.Wanted.Count+" 首。相同歌曲留在原位，其他文件和子文件夹保留。":
-            "只传入新增或已更改的歌曲，设备中其他歌曲保留。";
+            replace?"设备根目录将从 "+plan.Old.Count+" 首变为 "+plan.Wanted.Count+" 首。未选中的旧歌会移除，其他文件和子文件夹保留。":
+            "本次导入 "+plan.Wanted.Count+" 首，保留设备中的其他歌曲。";
         intro="目标   "+CurrentDrive+"    "+intro;
         if(plan.Remove.Count+plan.Changed.Count+plan.Covers.Count>0)
             intro+=" 删除或覆盖前会核对内容，发现变动将停止。";
         var sections=new List<string>();
         if(plan.Receive.Count>0)sections.Add((inbound?"收回仓库":"先收回仓库")+"  ·  "+plan.Receive.Count+" 首\n"+Names(plan.Receive.Select(d=>d.Name)));
         if(plan.Remove.Count>0)sections.Add("从设备删除  ·  "+plan.Remove.Count+" 首\n"+Names(plan.Remove.Select(d=>d.Name)));
-        if(plan.New.Count>0)sections.Add("新增  ·  "+plan.New.Count+" 首\n"+Names(plan.New.Select(s=>s.Name)));
         if(plan.Changed.Count>0)sections.Add("更新同名曲目  ·  "+plan.Changed.Count+" 首\n"+Names(plan.Changed.Select(s=>s.Name)));
-        if(plan.Covers.Count>0)sections.Add("仅封面不同  ·  "+plan.Covers.Count+" 首\n"+Names(plan.Covers.Select(s=>s.Name)));
-        Grid grid;var w=Dialog(title,555,Math.Min(605,360+sections.Sum(s=>s.Split('\n').Length+1)*23),out grid);
+        var quickOnly=new List<string>();
+        if(plan.New.Count>0)quickOnly.Add("新增  ·  "+plan.New.Count+" 首\n"+Names(plan.New.Select(s=>s.Name)));
+        if(plan.Covers.Count>0)quickOnly.Add("仅封面不同  ·  "+plan.Covers.Count+" 首\n"+Names(plan.Covers.Select(s=>s.Name)));
+        bool mightChoose=plan.OfferOrderChoice || (plan.Covers.Count>0 && plan.Wanted.Count>1);
+        Grid grid;var w=Dialog(title,574,mightChoose?595:Math.Min(605,360+sections.Concat(quickOnly).Sum(s=>s.Split('\n').Length+1)*23),out grid);
         var panel=new DockPanel();Grid.SetRow(panel,1);grid.Children.Add(panel);
         var top=new StackPanel();DockPanel.SetDock(top,Dock.Top);panel.Children.Add(top);
         top.Children.Add(new TextBlock{Text=intro,TextWrapping=TextWrapping.Wrap,LineHeight=21,Foreground=BrushOf("#496461"),Margin=new Thickness(0,0,0,12)});
+        TextBlock quickSize,strictSize;
+        var quick=ModeCard("Quick","快捷导入","保留相同歌曲的位置，少复制",out quickSize);
+        var strict=ModeCard("Strict","严格顺序","本次选曲全部按列表顺序重写",out strictSize);
+        var modes=new UniformGrid{Columns=2,Rows=1,Margin=new Thickness(0,0,0,10)};
+        var left=ModeFrame(quick);left.Margin=new Thickness(0,0,5,0);
+        var right=ModeFrame(strict);right.Margin=new Thickness(5,0,0,0);
+        modes.Children.Add(left);modes.Children.Add(right);top.Children.Add(modes);
+        quick.IsChecked=true;
+        strictSize.Text=WriteAmount(plan.Wanted);
         var summary=new TextBlock{FontWeight=FontWeights.DemiBold,Foreground=BrushOf("#056850"),FontSize=14,TextWrapping=TextWrapping.Wrap,LineHeight=23};
         top.Children.Add(new Border{Background=BrushOf("#EAF7F2"),CornerRadius=new CornerRadius(9),Padding=new Thickness(12,9,12,9),Child=summary});
         var covers=new CheckBox{Content="同时更新 "+plan.Covers.Count+" 首的封面（需重传 "+Amount(plan.Covers.Sum(s=>s.Bytes))+"）",Margin=new Thickness(0,14,0,1)};
         if(plan.Covers.Count>0)top.Children.Add(covers);
-        var details=new TextBlock{Text=String.Join("\n\n",sections),LineHeight=23,TextWrapping=TextWrapping.Wrap,Foreground=BrushOf("#425C5D"),Margin=new Thickness(0,0,12,0)};
-        panel.Children.Add(new ScrollViewer{VerticalScrollBarVisibility=ScrollBarVisibility.Auto,Margin=new Thickness(0,15,0,0),Content=details});
+        var details=new TextBlock{LineHeight=23,TextWrapping=TextWrapping.Wrap,Foreground=BrushOf("#425C5D"),Margin=new Thickness(0,0,12,0)};
+        var scroll=new ScrollViewer{VerticalScrollBarVisibility=ScrollBarVisibility.Auto,Margin=new Thickness(0,15,0,0),Content=details};
+        panel.Children.Add(scroll);
         var footer=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,15,0,0)};
         Grid.SetRow(footer,2);grid.Children.Add(footer);
         var cancel=DialogButton("取消",()=>w.DialogResult=false,false,false);cancel.IsCancel=true;footer.Children.Add(cancel);
@@ -452,6 +494,11 @@ public partial class AppUI {
         footer.Children.Add(confirm);
         Action update=delegate{
             plan.IncludeCovers=covers.IsChecked==true;
+            bool choose=plan.OfferOrderChoice;
+            modes.Visibility=choose?Visibility.Visible:Visibility.Collapsed;
+            plan.StrictOrder=choose && strict.IsChecked==true;
+            quickSize.Text=WriteAmount(plan.QuickWrites);
+            covers.Visibility=plan.StrictOrder?Visibility.Collapsed:Visibility.Visible;
             var writes=plan.Writes;
             var back=plan.Receive.Count;
             var direct=plan.Remove.Count(d=>!plan.Receive.Contains(d));
@@ -460,8 +507,20 @@ public partial class AppUI {
                 delete?"直接删除 "+direct+" 首    ·    "+(back>0?"先"+returning+"再删除":"无需复制"):
                 "保留 "+plan.Kept+" 首    ·    写入 "+writes.Count+" 首（"+Amount(writes.Sum(s=>s.Bytes))+"）    ·    删除 "+plan.Remove.Count+" 首"+
                 (back>0?"\n先"+returning:"");
-            confirm.IsEnabled=!plan.NothingToDo;
+            var preview=new List<string>(sections);
+            if(!plan.StrictOrder)preview.AddRange(quickOnly);
+            if(plan.StrictOrder){
+                summary.Text+="\n"+(plan.Covers.Count>0?"同时更新封面。":"")+"适合先写入、先播放的耳机。"+(replace?"":"其他歌曲保留在原位。");
+                preview.Add("写入顺序  ·  "+writes.Count+" 首\n"+String.Join("\n",writes.Select((s,i)=>(i+1)+".  "+s.Name)));
+            }else if(choose){
+                summary.Text+="\n"+(plan.NothingToDo?"歌曲已齐。需要重新排序时，请选「严格顺序」。":"已有歌曲保留原位置，播放顺序可能与列表不同。");
+                if(preview.Count==0)preview.Add("按当前列表重新写入时的顺序\n"+String.Join("\n",plan.Wanted.Select((s,i)=>(i+1)+".  "+s.Name)));
+            }
+            details.Text=String.Join("\n\n",preview);scroll.ScrollToTop();
+            confirm.Content=choose && plan.NothingToDo?"保留原顺序":inbound?"确认收回":delete?"确认删除":replace?"确认替换":"确认导入";
+            confirm.IsEnabled=choose || !plan.NothingToDo;
         };
+        quick.Checked+=delegate{update();};strict.Checked+=delegate{update();};
         covers.Click+=delegate{update();};update();modal=true;
         try{return w.ShowDialog()==true;}finally{modal=false;}
     }
@@ -470,7 +529,8 @@ public partial class AppUI {
         var dev=device;
         bool inbound=kind=="receive", delete=kind=="delete", replace=kind=="replace";
         if(!inbound && !dev.CanWrite){SetStatus(dev.WriteBlockMessage);return;}
-        var add=local.Where(x=>x.Marked && !inbound && !delete).Select(x=>x.Local).ToList();
+        var add=(inbound || delete)?new List<Song>():SongsToSend(kind=="import");
+        if(kind=="import" && add.Count>0 && !scope.Any(t=>t.Marked))kind="playlist";
         var incoming=new HashSet<string>(add.Select(x=>x.Name),StringComparer.OrdinalIgnoreCase);
         if(replace){
             var fresh=dev.Scan();
@@ -485,29 +545,37 @@ public partial class AppUI {
         bool changedDeviceOrWarehouse=false;
         Work(ct=>{
             using(var plan=dev.Prepare(existing,add,inbound,ct,Progress)){
-                if(plan.NothingToDo && plan.Covers.Count==0)
+                if(plan.NothingToDo && plan.Covers.Count==0 && !plan.OfferOrderChoice)
                     return inbound?"所选 "+existing.Count+" 首已在仓库，无需收回":"所选 "+add.Count+" 首与设备一致，无需复制";
                 ct.ThrowIfCancellationRequested();
                 bool confirmed=false;
                 W.Dispatcher.Invoke(new Action(delegate{
+                    EndWait();
                     if(!ct.IsCancellationRequested)confirmed=ConfirmSync(plan,kind);
+                    if(confirmed && !plan.NothingToDo){
+                        BeginWait(inbound?"正在收回设备音乐":delete?"正在整理设备音乐":replace?"正在替换设备音乐":"正在导入设备");
+                        SetStatus("正在准备传输，请保持设备连接…");
+                    }
                 }));
                 if(!confirmed)return "已取消，设备和仓库中的歌曲均未改变。";
+                if(plan.NothingToDo)return "保留设备原顺序，无需复制。";
                 if(replace && dev.Scan().Count!=existing.Count)throw new IOException("设备曲目已发生变化，请刷新后重新替换。");
                 int received=dev.Commit(plan,ct,Progress,filename=>{
                     int result=-2;
                     W.Dispatcher.Invoke(new Action(delegate{result=Identify(filename);}));
                     if(result==-2)throw new OperationCanceledException();
                     return result;
-                });
+                },()=>W.Dispatcher.Invoke(new Action(delegate{
+                    B("Cancel").IsEnabled=B("WaitCancel").IsEnabled=false;
+                })));
                 changedDeviceOrWarehouse=plan.Written>0 || plan.Remove.Count>0 || received>0;
                 if(inbound) return "新收回 "+received+" 首   ·   仓库已有 "+(existing.Count-received)+" 首";
                 if(delete) return "已从设备删除 "+existing.Count+" 首   ·   "+(received>0?"新收回 "+received+" 首":"无需复制");
-                return "保留 "+plan.Kept+" 首   ·   写入 "+plan.Written+" 首（"+Amount(plan.WrittenBytes)+"）   ·   删除 "+plan.Remove.Count+" 首   ·   收回 "+received+" 首";
+                return (plan.StrictOrder?"按列表顺序写入 ":"保留 "+plan.Kept+" 首   ·   写入 ")+plan.Written+" 首（"+Amount(plan.WrittenBytes)+"）   ·   删除 "+plan.Remove.Count+" 首   ·   收回 "+received+" 首";
             }
         },true,null,status=>{
             if(changedDeviceOrWarehouse)OfferEject(dev,status);
-        });
+        },"正在核对设备歌曲");
     }
     void OfferEject(Device finishedDevice,string summary){
         if(device==null)return;
@@ -568,14 +636,22 @@ public partial class AppUI {
         footer.Children.Add(DialogButton("取消",()=>w.Close(),false,false));
         footer.Children.Add(DialogButton("按原曲处理",()=>{result=-1;w.Close();},false,false));
         footer.Children.Add(DialogButton("已处理，直接收回",()=>{result=eng.Lib.Gain;w.Close();},true,false));
-        w.ShowDialog();return result;
+        bool running=jobTime.IsRunning;
+        if(running){jobTime.Stop();CollapseWait();}
+        try{w.ShowDialog();return result;}
+        finally{if(running)jobTime.Start();}
     }
     void Help(){
-        Prompt("使用轻听","1   选择原曲\n拖入文件或文件夹，或从原曲目录搜索、勾选歌曲。在设置中可以更换目录。支持常见音频及视频中的第一条音轨。歌词文件会自动跳过，受保护或无法解码的文件会单独提示。\n\n2   降低音量\n默认降低 24 dB，数值越大声音越轻。新文件按当前设置自动转成 MP3。勾选仓库里的歌曲点「重新转换」可用原始文件改变降幅和码率。\n\n3   从仓库导入\n点击封面可试听，点击行或复选框选歌。导入时直接复制仓库副本。搜索时全选只勾选当前结果，清空搜索后仍保留已选项。\n\n4   管理设备\n第一次点击「选设备」选择耳机或播放器，核对盘符与容量后保存。重新连接时按卷信息识别。收回仓库会保留设备原曲。核对后，相同的歌留在原位。删除时，仓库有副本的歌直接从设备删除，只有缺少的歌先收回。全部替换只写入新增和变更的曲目，仅封面有变化时可选是否重传。只处理已选设备根目录。传输中断后请重新连接，核对清单后再同步。\n\n5   保护原曲\n「移出仓库」只把选中的仓库副本放进回收站。请保留原曲，以便以后调整音量。转换和传输时请保持设备连接。\n\n仓库位置\n"+eng.Converted,"知道了",false,false);
+        Prompt("使用轻听 2.5.0","1   选择原曲\n拖入音频、视频或文件夹，也可以从原曲目录选歌。默认降低 24 dB，转成 320 kbps MP3。数值越大声音越轻。勾选后点「调整降幅」可统一设置总降幅，也可在当前基础上再降低音量。\n\n"+
+            "2   整理歌单\n点左侧「我的歌单」旁的 ＋，或勾选几首歌后点「加入歌单」。窗口较窄时用「歌单」菜单切换。点爱心收藏到「我喜欢的音乐」。\n\n"+
+            "拖动歌名可以添加到左侧歌单。歌单里清空搜索后，拖动或右键歌曲可排序。点「播放全部」连续播放，点封面可从该曲开始。点「…」可以重命名或删除自建歌单。移出歌单和删除歌单都会保留 MP3。\n\n"+
+            "3   从仓库导入\n连接设备，点「选设备」核对盘符和容量。在歌单中清空搜索并取消勾选，点「导入歌单」可导入整张歌单。仅传几首时点「导入所选」。搜索时全选只勾选当前结果，清空搜索后保留已选项。切换歌单会清空勾选。\n\n"+
+            "4   选择导入方式\n有顺序差异或旧歌顺序未知时，确认页会显示两种方式。「快捷导入」保留相同歌曲，只写入新增和变更的歌。「严格顺序」按列表顺序重新写入本次选曲，适合先写入、先播放的耳机。两种方式效果一致时会自动省去选择。\n\n5   管理设备\n「全部替换」会按勾选内容更新设备根目录的音乐。导入会保留其他歌曲，全部替换会移除未选中的歌曲。删除或覆盖前会先收回仓库缺少的歌曲。传输时保持设备连接，完成后选择「安全弹出」。歌单仅在本机保存，设备的播放顺序由设备决定。\n\n"+
+            "6   查看进度\n转换和传输时，等待页会根据实际速度估算剩余时间和完成时刻。点「收起」可在底栏查看进度，点击倒计时可重新展开。\n\n7   保护原曲\n「移出仓库」会将所选 MP3 放进回收站并从所有歌单中移除。独立的原曲备份会保留。点顶部「原曲备份库」可拖入原曲，按文件内容自动匹配。未匹配的歌曲可手动关联。\n\n仓库位置\n"+eng.Converted,"知道了",false,false);
     }
     public void Cloud(){
         if(!Directory.Exists(CloudPath)){Choose();return;}
-        var files=Expand(CloudPath).Where(p=>!Disk.Inside(p,eng.Converted)).Where(p=>!Disk.Inside(p,eng.Root)).OrderBy(p=>Path.GetFileName(p),StringComparer.CurrentCultureIgnoreCase).ToList();
+        var files=Expand(CloudPath).Where(p=>!Disk.Inside(p,eng.Converted) && !Disk.Inside(p,eng.Originals)).Where(p=>!Disk.Inside(p,eng.Root)).OrderBy(p=>Path.GetFileName(p),StringComparer.CurrentCultureIgnoreCase).ToList();
         var present=new HashSet<string>(eng.Lib.Songs.Select(s=>s.Source),StringComparer.OrdinalIgnoreCase);
         var marked=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var pickerArt=new CancellationTokenSource();
@@ -664,6 +740,7 @@ public static class Start {
                 }
                 eng.Save();options.Save();
                 var ui=new AppUI(eng);
+                ui.MonitorOriginals();
                 if(args.Length>0)ui.W.Loaded+=delegate{ui.Add(args);};
                 app.Run(ui.W);
             }catch(Exception e){MessageBox.Show(e.Message+"\n"+(e.InnerException==null?"":e.InnerException.Message),"轻听 · 启动失败",MessageBoxButton.OK,MessageBoxImage.Error);}
